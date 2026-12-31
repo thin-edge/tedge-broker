@@ -12,11 +12,14 @@ decisions mean:
 
 The tests run against the version in `tests/nats-server-version`.
 
+The entries of the release notes are numbered from the top, counted from the Go version, without
+the points below an entry, as some pull requests have several entries and some entries name none:
+`just upstream-check <version> --list` shows the numbers, and `just upstream-check <version>`
+whether each has a decision.
+
 ## 2.15.4
 
 The [release notes](https://github.com/nats-io/nats-server/releases/tag/v2.15.4) have 89 entries: 8 applies, 11 covered, 21 not affected, 2 open, 47 out of scope.
-"No." is the place of an entry in the notes, counted from the Go version at the top without the
-points below an entry, as some pull requests have several entries and some entries name none.
 
 | No. | Change | Decision | Here |
 |---|---|---|---|

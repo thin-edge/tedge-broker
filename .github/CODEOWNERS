@@ -20,8 +20,11 @@
 
 # What loses messages if it is wrong
 /src/store/                 @reubenmiller
+/src/files.rs               @reubenmiller
 /src/state_dir.rs           @reubenmiller
 /src/runtime_dir.rs         @reubenmiller
+/src/jetstream/consumer.rs  @reubenmiller
+/src/jetstream/stream.rs    @reubenmiller
 /src/mqtt/journal.rs        @reubenmiller
 /src/mqtt/message_log.rs    @reubenmiller
 /src/mqtt/retained.rs       @reubenmiller

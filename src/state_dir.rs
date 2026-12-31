@@ -7,6 +7,7 @@ use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use std::fs::File;
 use std::fs::TryLockError;
+use tracing::debug;
 use tracing::error;
 use tracing::warn;
 
@@ -29,7 +30,13 @@ pub(crate) struct StateDir {
 /// to the new state. A device that cannot connect any more would be worse than
 /// one that starts without its queued messages.
 pub(crate) fn open(dir: &Utf8Path) -> anyhow::Result<StateDir> {
-    std::fs::create_dir_all(dir).with_context(|| format!("Cannot create {dir}"))?;
+    if let Err(e) = crate::files::create_dir_all(dir) {
+        if !dir.is_dir() {
+            return Err(e).with_context(|| format!("Cannot create {dir}"));
+        }
+        // No reason not to start: it may only be gone after a power cut
+        warn!("Cannot sync the directories above {dir}: {e}");
+    }
     let lock = lock(dir)?;
     let path = dir.join(FORMAT_FILE);
     let format = match std::fs::read(&path) {
@@ -40,7 +47,17 @@ pub(crate) fn open(dir: &Utf8Path) -> anyhow::Result<StateDir> {
                 0
             })
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // The first start, or one after a start that ended before the new
+            // directories were synced. Those above may belong to others, and be
+            // on something that cannot be synced.
+            for parent in crate::files::parents(dir) {
+                if let Err(e) = crate::files::sync_dir(parent) {
+                    debug!("Cannot sync {parent}: {e}");
+                }
+            }
+            0
+        }
         Err(e) if crate::files::is_unreadable(&e) => {
             warn!("Ignoring {path}, which cannot be read: {e}");
             0
