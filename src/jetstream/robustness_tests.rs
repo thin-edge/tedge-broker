@@ -116,6 +116,143 @@ fn a_publish_that_cannot_be_written_is_refused_also_when_repeated() {
 }
 
 #[test]
+fn consumed_messages_are_removed_once_the_disk_allows_it_again() {
+    for (retention, ack_policy) in [("workqueue", "explicit"), ("interest", "all")] {
+        let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+        stream(
+            &mut t,
+            json!({"name": "S", "subjects": ["s"], "retention": retention}),
+        );
+        durable(&mut t, "S", "c", json!({"ack_policy": ack_policy}));
+        // The next record needs a new segment
+        t.store("S").set_segment_size(1);
+        for i in 1..=4 {
+            t.publish("s", None, &i.to_string());
+        }
+        let got = t.fetch("S", "c", 4);
+        // A directory in its place, as a stand-in for a disk without room
+        let next = t.file("S/msgs/00000000000000000005.seg");
+        std::fs::create_dir(&next).unwrap();
+        for (_, ack) in &got[..3] {
+            t.send(ack, None, None, "+ACK");
+        }
+        t.engine.tick();
+        assert_eq!(t.messages("S"), 4, "{retention}");
+        assert_eq!(t.consumer("S", "c")["num_ack_pending"], 1, "{retention}");
+
+        std::fs::remove_dir(&next).unwrap();
+        t.engine.tick();
+        assert_eq!(t.messages("S"), 1, "{retention}");
+    }
+}
+
+#[test]
+fn a_consumer_is_not_saved_while_its_messages_cannot_be_removed() {
+    let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+    stream(
+        &mut t,
+        json!({"name": "W", "subjects": ["w"], "retention": "workqueue"}),
+    );
+    durable(&mut t, "W", "c", json!({}));
+    t.store("W").set_segment_size(1);
+    t.publish("w", None, "1");
+    t.publish("w", None, "2");
+    let got = t.fetch("W", "c", 1);
+    let next = t.file("W/msgs/00000000000000000003.seg");
+    std::fs::create_dir(&next).unwrap();
+    // Nor is the ack confirmed
+    t.send(&got[0].1, Some("confirm"), None, "+ACK");
+    assert!(replies_to(&t.take(), "confirm").is_empty());
+    let stream = t.engine.streams.get_mut("W").unwrap();
+    stream.set_consumers_aside();
+    stream.tick(t.router.as_ref(), true);
+    t.crash_and(|_| std::fs::remove_dir(&next).unwrap());
+    // Otherwise the first message would stay, and nobody would get it
+    assert_eq!(payloads(&t.fetch("W", "c", 2)), vec!["1", "2"]);
+}
+
+#[test]
+fn a_consumed_message_that_cannot_be_read_does_not_hold_up_the_others() {
+    for retention in ["workqueue", "interest"] {
+        let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+        stream(
+            &mut t,
+            json!({"name": "S", "subjects": ["s"], "retention": retention}),
+        );
+        durable(&mut t, "S", "c", json!({}));
+        t.store("S").set_segment_size(1);
+        for i in 1..=6 {
+            t.publish("s", None, &i.to_string());
+        }
+        let got = t.fetch("S", "c", 6);
+        t.engine.tick();
+        // Stands in for a bad block: its index is not in memory any more
+        let first = t.file("S/msgs/00000000000000000001.seg");
+        std::fs::remove_file(&first).unwrap();
+        std::fs::create_dir(&first).unwrap();
+        t.send(&got[0].1, None, None, "+ACK");
+        t.engine.tick();
+        t.take();
+        t.send(&got[1].1, Some("confirm"), None, "+ACK");
+        assert_eq!(replies_to(&t.take(), "confirm").len(), 1, "{retention}");
+        assert_eq!(t.consumer("S", "c")["num_ack_pending"], 4, "{retention}");
+    }
+}
+
+#[test]
+fn messages_of_a_deleted_consumer_are_removed_once_the_disk_allows_it() {
+    let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+    stream(
+        &mut t,
+        json!({"name": "S", "subjects": ["s"], "retention": "interest"}),
+    );
+    durable(&mut t, "S", "c", json!({}));
+    t.store("S").set_segment_size(1);
+    for i in 1..=3 {
+        t.publish("s", None, &i.to_string());
+    }
+    let next = t.file("S/msgs/00000000000000000004.seg");
+    std::fs::create_dir(&next).unwrap();
+    let deleted = t.request("CONSUMER.DELETE.S.c", Value::Null);
+    assert_eq!(deleted["success"], true, "{deleted}");
+    assert_eq!(t.messages("S"), 3);
+    std::fs::remove_dir(&next).unwrap();
+    t.engine.tick();
+    assert_eq!(t.messages("S"), 0);
+}
+
+#[test]
+fn a_message_that_cannot_be_read_does_not_keep_those_of_a_deleted_consumer() {
+    for other in [false, true] {
+        let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+        stream(
+            &mut t,
+            json!({"name": "S", "subjects": ["s", "o"], "retention": "interest"}),
+        );
+        durable(&mut t, "S", "c", json!({"filter_subject": "s"}));
+        if other {
+            durable(&mut t, "S", "other", json!({"filter_subject": "o"}));
+        }
+        t.store("S").set_segment_size(1);
+        for i in 1..=6 {
+            t.publish("s", None, &i.to_string());
+        }
+        t.restart();
+        let first = t.file("S/msgs/00000000000000000001.seg");
+        let away = t.file("S/away");
+        std::fs::rename(&first, &away).unwrap();
+        let deleted = t.request("CONSUMER.DELETE.S.c", Value::Null);
+        assert_eq!(deleted["success"], true, "{deleted}");
+        std::fs::rename(&away, &first).unwrap();
+        // With another consumer nobody can tell whether it needs the first one
+        assert_eq!(t.messages("S"), u64::from(other));
+        t.restart();
+        t.engine.tick();
+        assert_eq!(t.messages("S"), 0);
+    }
+}
+
+#[test]
 fn an_ack_is_confirmed_only_once_it_is_saved() {
     let mut t = TestEngine::new();
     stream(&mut t, json!({"name": "S", "subjects": ["s"]}));

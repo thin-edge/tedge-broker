@@ -50,7 +50,7 @@ use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use record::Decoded;
 use record::Record;
-use seqset::SeqSet;
+pub(crate) use seqset::SeqSet;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -946,6 +946,15 @@ impl StreamStore {
         Ok(None)
     }
 
+    /// The sequence of the first message from `seq` on, without reading it
+    pub fn next_seq_from(&self, seq: u64) -> Option<u64> {
+        let mut seq = self.after_gap(seq.max(self.first_seq));
+        while let Some(end) = self.deleted.run_end(seq) {
+            seq = self.after_gap(end + 1);
+        }
+        (seq <= self.last_seq).then_some(seq)
+    }
+
     /// The first sequence of the first segment after `seq`, or `u64::MAX`
     fn next_segment_start(&self, seq: u64) -> u64 {
         let i = self.segments.partition_point(|s| s.first_seq <= seq);
@@ -1304,11 +1313,8 @@ impl StreamStore {
     }
 
     fn first_live_seq(&self) -> u64 {
-        let mut seq = self.after_gap(self.first_seq);
-        while let Some(end) = self.deleted.run_end(seq) {
-            seq = self.after_gap(end + 1);
-        }
-        seq
+        self.next_seq_from(self.first_seq)
+            .unwrap_or(self.last_seq.saturating_add(1))
     }
 
     /// `seq`, or the first sequence after it that a segment can hold
@@ -1430,8 +1436,13 @@ impl StreamStore {
     fn uncount(&mut self, i: usize, seq: u64, len: Option<u32>) -> Result<(), StoreError> {
         let len = match len.map_or_else(|| self.entry(i, seq).map(|entry| entry.len), Ok) {
             Ok(len) => u64::from(len),
-            // It cannot be read any more, but has to be removable
-            Err(StoreError::Corrupt { .. }) => 0,
+            // It cannot be read, maybe only for now, but has to be removable. It
+            // counts as one of average size: with none, `max_bytes` would go on
+            // removing messages until the segment is empty.
+            Err(StoreError::Corrupt { .. } | StoreError::Io { .. }) => {
+                let segment = &self.segments[i];
+                segment.live.div_ceil(segment.msgs.max(1))
+            }
             Err(e) => return Err(e),
         };
         self.msgs = self.msgs.saturating_sub(1);
@@ -1440,8 +1451,7 @@ impl StreamStore {
         segment.msgs = segment.msgs.saturating_sub(1);
         segment.live = segment.live.saturating_sub(len);
         if segment.msgs == 0 {
-            // A size that was given may be a little off, if the segment was
-            // rewritten since
+            // A size that was given, or guessed, may be a little off
             self.bytes = self.bytes.saturating_sub(segment.live);
             segment.live = 0;
         }

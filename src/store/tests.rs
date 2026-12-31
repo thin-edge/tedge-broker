@@ -265,6 +265,10 @@ impl StreamStore {
     pub(crate) fn space_returns(&mut self) {
         space_returns(self);
     }
+
+    pub(crate) fn set_segment_size(&mut self, size: u64) {
+        self.config.segment_size = size;
+    }
 }
 
 #[test]

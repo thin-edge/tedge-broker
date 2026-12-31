@@ -22,6 +22,7 @@ use super::subjects::SubjectIndex;
 use super::Router;
 use crate::protocol::Message;
 use crate::store::now_nanos;
+use crate::store::SeqSet;
 use crate::store::StoreConfig;
 use crate::store::StoredMessage;
 use crate::store::StreamStore;
@@ -74,6 +75,9 @@ pub(super) struct Stream {
     /// Source positions set aside until the messages they cover are on
     /// disk, with the store's sync mark for those messages
     sources_unsynced: Option<(u64, BTreeMap<String, SavedSource>)>,
+    /// Messages that consumers finished with and that could not be removed
+    /// yet, for example because the disk is full
+    unremoved: SeqSet,
     pub errors: StreamErrors,
 }
 
@@ -86,6 +90,8 @@ pub(super) struct StreamErrors {
     /// Publishes that no reply told about
     pub refused: ErrorLog,
     expire: ErrorLog,
+    remove: ErrorLog,
+    read: ErrorLog,
     pub save: ErrorLog,
 }
 
@@ -210,6 +216,7 @@ impl Stream {
             sources: Vec::new(),
             sources_dirty: false,
             sources_unsynced: None,
+            unremoved: SeqSet::default(),
             errors: StreamErrors::default(),
         }
         .with_sources(HashMap::new())
@@ -584,6 +591,7 @@ impl Stream {
             sources: Vec::new(),
             sources_dirty: false,
             sources_unsynced: None,
+            unremoved: SeqSet::default(),
             errors: StreamErrors::default(),
         };
         let mut stream = stream.with_sources(saved_sources)?;
@@ -593,7 +601,7 @@ impl Stream {
         if all_restored && !stream.consumers.is_empty() {
             // What was kept for an ephemeral consumer, gone after a crash. If
             // there are only such, the next consumer gets the messages.
-            stream.drop_uninteresting()?;
+            stream.drop_uninteresting();
         }
         Ok(stream)
     }
@@ -632,7 +640,7 @@ impl Stream {
         }
         self.after_purge()?;
         if !self.consumers.is_empty() {
-            self.drop_uninteresting()?;
+            self.drop_uninteresting();
         }
         Ok(())
     }
@@ -1149,7 +1157,7 @@ impl Stream {
         if let Some(existing) = self.consumers.get_mut(&name) {
             existing.update(config, &mut self.store, &self.subjects)?;
             // Other filters may leave messages that nobody wants any more
-            self.drop_uninteresting()?;
+            self.drop_uninteresting();
         } else {
             let max = self.config.max_consumers;
             if max > 0 && self.consumers.len() as i64 >= max {
@@ -1167,19 +1175,20 @@ impl Stream {
 
     /// Writes the state of a consumer to disk, if it changed
     pub fn save_consumer(&mut self, name: &str) -> Result<(), ApiError> {
+        let consumer = self.consumers.get(name);
+        if !consumer.is_some_and(|c| c.is_unsaved() || c.waits_for().is_some()) {
+            return Ok(());
+        }
+        if self.releases_messages() {
+            // Otherwise a power cut may bring back a message that this
+            // consumer has done with, and nobody would ever take it.
+            self.remove_unremoved()?;
+            self.store.sync()?;
+        }
         let dir = self.consumer_dir();
-        let releases = self.releases_messages();
         let Some(consumer) = self.consumers.get_mut(name) else {
             return Ok(());
         };
-        if !consumer.is_unsaved() && consumer.waits_for().is_none() {
-            return Ok(());
-        }
-        if releases {
-            // Otherwise a power cut may bring back a message that this
-            // consumer has done with, and nobody would ever take it.
-            self.store.sync()?;
-        }
         consumer.save(&dir)
     }
 
@@ -1187,6 +1196,7 @@ impl Stream {
     pub fn confirm(&mut self, name: &str) -> Result<(), ApiError> {
         if self.config.is_work_queue() {
             // The message is gone from the stream, which is all there is to know
+            self.remove_unremoved()?;
             return Ok(self.store.sync()?);
         }
         self.save_consumer(name)
@@ -1195,6 +1205,11 @@ impl Stream {
     /// Takes the state of the consumers, to be saved once what was removed or
     /// stored so far is on disk
     pub fn set_consumers_aside(&mut self) {
+        if !self.unremoved.is_empty() {
+            // Saved now, they would say after a restart that they are done
+            // with messages that are still there
+            return;
+        }
         let mark = match self.releases_messages() {
             true => self.store.sync_mark(),
             // The stream keeps the messages whatever the consumers do
@@ -1298,24 +1313,39 @@ impl Stream {
                 return Err(ApiError::internal(e));
             }
         }
-        self.drop_uninteresting()?;
+        self.drop_uninteresting();
         Ok(true)
     }
 
     /// Interest retention: removes every message no remaining consumer
     /// still has to deliver or have acknowledged
-    fn drop_uninteresting(&mut self) -> Result<(), ApiError> {
+    fn drop_uninteresting(&mut self) {
         if !self.config.is_interest() {
-            return Ok(());
+            return;
         }
-        let mut seq = 0;
-        while let Some(msg) = self.store.next_from(seq + 1)? {
-            seq = msg.seq;
-            if !self.consumers.values().any(|c| c.needs(seq, &msg.subject)) {
-                self.store.delete(seq)?;
+        let mut next = 0;
+        while let Some(seq) = self.store.next_seq_from(next) {
+            next = seq + 1;
+            if !self.consumers.is_empty() {
+                // Without its subject nobody can tell who needs it: one that
+                // cannot be read stays, and those after it are looked at
+                let msg = self.store.get(seq).map_err(ApiError::from);
+                log_change(&mut self.errors.read, &msg, || {
+                    format!("Reading consumed messages of stream {}", self.name)
+                });
+                let Ok(Some(msg)) = msg else {
+                    continue;
+                };
+                if self.consumers.values().any(|c| c.needs(seq, &msg.subject)) {
+                    continue;
+                }
+            }
+            // Once one fails, the others most likely do too. They are removed
+            // later: whoever asked for this cannot do more about it.
+            if !self.unremoved.is_empty() || self.store.delete(seq).is_err() {
+                self.unremoved.insert(seq);
             }
         }
-        Ok(())
     }
 
     /// Work-queue and interest retention: removes the messages consumers
@@ -1333,17 +1363,54 @@ impl Stream {
         }
         released.sort_unstable();
         released.dedup();
-        for seq in released {
-            if self.config.is_work_queue() {
-                self.store.delete(seq)?;
-                continue;
+        let mut released = released.into_iter();
+        while let Some(seq) = released.next() {
+            if let Err(e) = self.remove_consumed(seq) {
+                // Nobody would release them again
+                for seq in std::iter::once(seq).chain(released) {
+                    self.unremoved.insert(seq);
+                }
+                return Err(e);
             }
-            let Some(msg) = self.store.get(seq)? else {
-                continue;
+        }
+        Ok(())
+    }
+
+    /// Removes a message that a consumer has finished with, unless another
+    /// one still needs it; returns whether it did
+    fn remove_consumed(&mut self, seq: u64) -> Result<bool, ApiError> {
+        if !self.config.is_work_queue() {
+            let msg = self.store.get(seq).map_err(ApiError::from);
+            log_change(&mut self.errors.read, &msg, || {
+                format!("Reading consumed messages of stream {}", self.name)
+            });
+            // Without its subject nobody can tell who needs it, so one that
+            // cannot be read stays. Trying again would hold up the others.
+            let Ok(Some(msg)) = msg else {
+                return Ok(false);
             };
-            if !self.consumers.values().any(|c| c.needs(seq, &msg.subject)) {
-                self.store.delete(seq)?;
+            if self.consumers.values().any(|c| c.needs(seq, &msg.subject)) {
+                return Ok(false);
             }
+        }
+        Ok(self.store.delete(seq)?)
+    }
+
+    /// Tries again to remove what could not be removed
+    fn remove_unremoved(&mut self) -> Result<(), ApiError> {
+        if !self.releases_messages() {
+            self.unremoved.clear();
+        }
+        while let Some(seq) = self.unremoved.first() {
+            let msg = self.store.get(seq).ok().flatten();
+            if self.remove_consumed(seq)? {
+                // A consumer that was created meanwhile may count on it
+                let subject = msg.as_ref().map(|m| &m.subject[..]);
+                for consumer in self.consumers.values_mut() {
+                    consumer.on_removed(seq, subject);
+                }
+            }
+            self.unremoved.remove_range(seq, seq);
         }
         Ok(())
     }
@@ -1419,9 +1486,10 @@ impl Stream {
                 error!("Consumer {}/{name}: {}", self.name, e.description);
             }
         }
-        if let Err(e) = self.apply_retention() {
-            error!("Stream {}: {}", self.name, e.description);
-        }
+        let removed = self.apply_retention().and(self.remove_unremoved());
+        log_change(&mut self.errors.remove, &removed, || {
+            format!("Removing consumed messages of stream {}", self.name)
+        });
     }
 
     pub fn consumer_dir(&self) -> Utf8PathBuf {
@@ -1432,6 +1500,10 @@ impl Stream {
     pub fn flush(&mut self) -> Result<(), ApiError> {
         self.store.sync()?;
         self.save_sources(true)?;
+        if !self.unremoved.is_empty() {
+            self.remove_unremoved()?;
+            self.store.sync()?;
+        }
         let consumer_dir = self.dir.join("consumers");
         for c in self.consumers.values_mut() {
             c.save_on_shutdown(&consumer_dir)?;
