@@ -1,0 +1,121 @@
+name: ci
+
+# The quick checks of every change: formatting, lints, unit tests on the platforms the
+# broker supports, dependencies and the size of the program.
+#
+# Needs no secrets, so it runs the same on forks.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Every day, for new security advisories
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format and lints
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,taplo,typos
+      - run: just format-check
+      - run: just lint
+      - name: Documentation
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --no-deps --no-default-features
+
+  test:
+    name: Unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - run: cargo nextest run --locked --no-fail-fast
+      - run: cargo test --locked --doc
+      - name: As thin-edge.io embeds it
+        run: cargo test --locked --no-default-features --test embedded
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
+      - name: Smoke test
+        shell: bash
+        run: |
+          cargo build --locked
+          (cd tests/bench && go build -o ../../smoke.exe ./cmd/smoke)
+          printf 'listen: 127.0.0.1:24222\njetstream { store_dir: "smoke-store" }\nmqtt { listen: 127.0.0.1:21883 }\n' > smoke.conf
+          target/debug/tedge-broker -c smoke.conf > smoke.log 2>&1 &
+          sleep 3
+          ./smoke.exe -mqtt 127.0.0.1:21883 || { cat smoke.log; exit 1; }
+
+  msrv:
+    name: Oldest supported Rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - id: msrv
+        run: echo "version=$(grep -m 1 '^rust-version' Cargo.toml | cut -d '"' -f 2)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked
+
+  dependencies:
+    name: Licenses and advisories
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  size:
+    name: Size of the program
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-x86_64-unknown-linux-musl
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - run: scripts/build-release.sh x86_64-unknown-linux-musl
+      - run: scripts/check-size.sh target/x86_64-unknown-linux-musl/release/tedge-broker

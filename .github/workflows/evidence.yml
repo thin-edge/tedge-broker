@@ -1,37 +1,37 @@
-name: broker-evidence
+name: evidence
 
 # Linux evidence for tedge-broker that the conformance suite does not give,
 # with the binary as it is shipped (release profile, musl):
 #
 # - power cut: acknowledged messages survive a power cut with
-#   sync_interval: always (tests/broker-bench/POWER-CUT.md), on a GitHub VM
+#   sync_interval: always (tests/bench/POWER-CUT.md), on a GitHub VM
 #   with device-mapper. nats-server runs the same cycles as the reference, and
 #   tedge-broker with a 1 s sync interval as the control, which should lose
 #   messages: it shows the procedure detects a loss.
 # - benchmark: footprint and speed next to nats-server and mosquitto
-#   (tests/broker-bench), natively on amd64 and arm64.
+#   (tests/bench), natively on amd64 and arm64.
 # - soak: the load of a busy gateway for an hour (20 minutes on pushes,
 #   over 5 hours if the commit message has [long]):
 #   every command must reach its device, sessions of devices that go offline
 #   included, and memory, open files, threads and the store must not keep
-#   growing (tests/broker-bench/cmd/soak). mosquitto runs it too, as the
+#   growing (tests/bench/cmd/soak). mosquitto runs it too, as the
 #   reference for memory.
 #
 # - flash wear: what reaches the disk under the steady load of a gateway
-#   (tests/broker-bench/flashwear.sh), which has to stay next to nothing;
+#   (tests/bench/flashwear.sh), which has to stay next to nothing;
 #   mosquitto, which saves every 30 minutes, is the reference.
 #
 # - little memory: with as much as a small device has, and far more to queue
 #   for offline sessions, the broker has to stay responsive
-#   (tests/broker-bench/smallmem.sh). Without limits it does not, which the
+#   (tests/bench/smallmem.sh). Without limits it does not, which the
 #   control shows.
 #
 # - virtual device: the same on an emulated board with an armv7 CPU, 33 or
 #   21 MiB of memory and a disk as slow as an SD card
-#   (tests/broker-bench/vdevice.sh).
+#   (tests/bench/vdevice.sh).
 #
-# Runs on demand, weekly, and on pushes to spike/** branches (fork runs, as a
-# workflow can only be started by hand once it is on the default branch).
+# Runs on demand, weekly, and on changes of the broker on main. Start it for a branch
+# before merging changes of the storage, the queues or anything about performance.
 
 on:
   workflow_dispatch:
@@ -46,11 +46,12 @@ on:
     # Mondays 05:17 UTC
     - cron: "17 5 * * 1"
   push:
-    branches: ["spike/**"]
+    branches: [main]
     paths:
-      - "crates/core/tedge_broker/**"
-      - "tests/broker-bench/**"
-      - ".github/workflows/broker-evidence.yml"
+      - "src/**"
+      - "Cargo.lock"
+      - "tests/bench/**"
+      - ".github/workflows/evidence.yml"
 
 permissions:
   contents: read
@@ -66,39 +67,31 @@ env:
 
 jobs:
   build:
-    name: Build tedge (${{ matrix.target }})
+    name: Build (${{ matrix.target }})
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        # armv7 is not used here, but is for tests on a small device
         target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl, armv7-unknown-linux-musleabihf]
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          fetch-depth: 0
-      - name: Retrieve MSRV from workspace Cargo.toml
-        id: rust_version
-        uses: SebRollen/toml-action@v1.2.0
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
         with:
-          file: Cargo.toml
-          field: "workspace.package.rust-version"
-      # nfpm, for the packages the build makes as well
-      - uses: actions/setup-go@v7
+          shared-key: release-${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
         with:
-          go-version: 'stable'
-          cache: false
-      - run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
-      - uses: taiki-e/install-action@just
-      # The build installs a cross compiler
-      - run: sudo apt-get update -y
+          version: 0.15.2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
       - name: Build, as released
-        # "auto" as in build-workflow.yml: a build with zig has another malloc, so
-        # its memory use and throughput are not those of the released packages
-        run: just release ${{ matrix.target }} --toolchain ${{ steps.rust_version.outputs.value }} --build-with auto
+        run: scripts/build-release.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
         with:
-          name: tedge-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/tedge
+          name: tedge-broker-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/tedge-broker
           retention-days: 7
           if-no-files-found: error
 
@@ -125,13 +118,13 @@ jobs:
             expect: loss
     defaults:
       run:
-        working-directory: tests/broker-bench
+        working-directory: tests/bench
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: tests/broker-bench/go.mod
-          cache-dependency-path: tests/broker-bench/go.sum
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
       - name: Build the checker
         run: go build -o powercut ./cmd/powercut
       - name: Device-mapper
@@ -145,17 +138,17 @@ jobs:
       - uses: actions/download-artifact@v8
         if: matrix.kind == 'tedge-broker'
         with:
-          name: tedge-x86_64-unknown-linux-musl
-          path: ${{ runner.temp }}/tedge
+          name: tedge-broker-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/broker
       - name: Broker
         env:
           GH_TOKEN: ${{ github.token }}
           KIND: ${{ matrix.kind }}
         run: |
           if [ "$KIND" = tedge-broker ]; then
-            chmod +x "$RUNNER_TEMP/tedge/tedge"
-            echo "BIN=$RUNNER_TEMP/tedge/tedge" >> "$GITHUB_ENV"
-            "$RUNNER_TEMP/tedge/tedge" --version
+            chmod +x "$RUNNER_TEMP/broker/tedge-broker"
+            echo "BIN=$RUNNER_TEMP/broker/tedge-broker" >> "$GITHUB_ENV"
+            "$RUNNER_TEMP/broker/tedge-broker" --version
           else
             dl="$RUNNER_TEMP/nats"
             mkdir -p "$dl"
@@ -223,23 +216,23 @@ jobs:
             target: aarch64-unknown-linux-musl
     defaults:
       run:
-        working-directory: tests/broker-bench
+        working-directory: tests/bench
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: tests/broker-bench/go.mod
-          cache-dependency-path: tests/broker-bench/go.sum
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
       - uses: actions/download-artifact@v8
         with:
-          name: tedge-${{ matrix.target }}
-          path: ${{ runner.temp }}/tedge
+          name: tedge-broker-${{ matrix.target }}
+          path: ${{ runner.temp }}/broker
       - name: Brokers
         env:
           GH_TOKEN: ${{ github.token }}
           ARCH: ${{ matrix.arch }}
         run: |
-          chmod +x "$RUNNER_TEMP/tedge/tedge"
+          chmod +x "$RUNNER_TEMP/broker/tedge-broker"
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends mosquitto
           sudo systemctl disable --now mosquitto || true
@@ -253,7 +246,7 @@ jobs:
           echo "MOSQUITTO=$(command -v mosquitto || echo /usr/sbin/mosquitto)" >> "$GITHUB_ENV"
           {
             echo '```'
-            "$RUNNER_TEMP/tedge/tedge" --version
+            "$RUNNER_TEMP/broker/tedge-broker" --version
             "$dl/nats-server-$NATS_SERVER_VERSION-linux-$ARCH/nats-server" --version
             mosquitto -h 2>&1 | head -n 1 || true
             echo "$(nproc) CPUs, $(free -m | awk '/Mem:/ {print $2}') MiB"
@@ -261,8 +254,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Benchmark
         env:
-          LABEL: Linux ${{ matrix.arch }} (GitHub runner), tedge musl release build
-        run: TEDGE="$RUNNER_TEMP/tedge/tedge" ./run.sh "$RUNNER_TEMP/bench" -- -runs 3
+          LABEL: Linux ${{ matrix.arch }} (GitHub runner), musl release build
+        run: TEDGE_BROKER="$RUNNER_TEMP/broker/tedge-broker" ./run.sh "$RUNNER_TEMP/bench" -- -runs 3
       - name: Job summary
         if: always()
         run: cat "$RUNNER_TEMP/bench/results.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
@@ -284,25 +277,25 @@ jobs:
         sync: [1m, always]
     defaults:
       run:
-        working-directory: tests/broker-bench
+        working-directory: tests/bench
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: tests/broker-bench/go.mod
-          cache-dependency-path: tests/broker-bench/go.sum
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
       - uses: actions/download-artifact@v8
         with:
-          name: tedge-x86_64-unknown-linux-musl
-          path: ${{ runner.temp }}/tedge
+          name: tedge-broker-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/broker
       - name: Fill the disk under load
         env:
           SYNC: ${{ matrix.sync }}
         run: |
           set -o pipefail
-          chmod +x "$RUNNER_TEMP/tedge/tedge"
+          chmod +x "$RUNNER_TEMP/broker/tedge-broker"
           go build -o powercut ./cmd/powercut
-          sudo ./fulldisk.sh "$RUNNER_TEMP/tedge/tedge" "$SYNC" 10 2>&1 | tee fulldisk.log
+          sudo ./fulldisk.sh "$RUNNER_TEMP/broker/tedge-broker" "$SYNC" 10 2>&1 | tee fulldisk.log
       - name: Job summary
         if: always()
         env:
@@ -338,26 +331,27 @@ jobs:
             expect: fail
     defaults:
       run:
-        working-directory: tests/broker-bench
+        working-directory: tests/bench
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: tests/broker-bench/go.mod
-          cache-dependency-path: tests/broker-bench/go.sum
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
       - uses: actions/download-artifact@v8
         with:
-          name: tedge-x86_64-unknown-linux-musl
-          path: ${{ runner.temp }}/tedge
+          name: tedge-broker-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/broker
       - name: More to queue than there is memory
         env:
           EXPECT: ${{ matrix.expect }}
           NAME: ${{ matrix.name }}
         run: |
-          chmod +x "$RUNNER_TEMP/tedge/tedge"
+          chmod +x "$RUNNER_TEMP/broker/tedge-broker"
           go build -o smallmem ./cmd/smallmem
           status=0
-          sudo ./smallmem.sh "$RUNNER_TEMP/tedge/tedge" ${{ matrix.memory }} ${{ matrix.limits }} > smallmem.log 2>&1 || status=$?
+          # shellcheck disable=SC2024 # the log belongs to the runner
+          sudo ./smallmem.sh "$RUNNER_TEMP/broker/tedge-broker" ${{ matrix.memory }} ${{ matrix.limits }} > smallmem.log 2>&1 || status=$?
           cat smallmem.log
           { echo "### Little memory: $NAME"; echo '```'; cat smallmem.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ "$EXPECT" = pass ]; then exit "$status"; fi
@@ -389,22 +383,22 @@ jobs:
             expect: fail
     defaults:
       run:
-        working-directory: tests/broker-bench
+        working-directory: tests/bench
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: tests/broker-bench/go.mod
-          cache-dependency-path: tests/broker-bench/go.sum
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
       - uses: actions/download-artifact@v8
         with:
-          name: tedge-armv7-unknown-linux-musleabihf
-          path: ${{ runner.temp }}/tedge
+          name: tedge-broker-armv7-unknown-linux-musleabihf
+          path: ${{ runner.temp }}/broker
       - name: Keep the kernel of the device
         uses: actions/cache@v5
         with:
           path: ~/.cache/tedge-vdevice
-          key: vdevice-${{ hashFiles('tests/broker-bench/vdevice.sh') }}
+          key: vdevice-${{ hashFiles('tests/bench/vdevice.sh') }}
       - name: Install QEMU
         run: |
           sudo apt-get update -q
@@ -417,7 +411,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: |
           status=0
-          ./vdevice.sh "$RUNNER_TEMP/tedge/tedge" ${{ matrix.limits }} > vdevice.log 2>&1 || status=$?
+          ./vdevice.sh "$RUNNER_TEMP/broker/tedge-broker" ${{ matrix.limits }} > vdevice.log 2>&1 || status=$?
           cat vdevice.log
           { echo "### Virtual device: $NAME"; echo '```'; cat vdevice.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ "$EXPECT" = pass ]; then exit "$status"; fi
@@ -434,20 +428,20 @@ jobs:
     timeout-minutes: 20
     defaults:
       run:
-        working-directory: tests/broker-bench
+        working-directory: tests/bench
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: tests/broker-bench/go.mod
-          cache-dependency-path: tests/broker-bench/go.sum
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
       - uses: actions/download-artifact@v8
         with:
-          name: tedge-x86_64-unknown-linux-musl
-          path: ${{ runner.temp }}/tedge
+          name: tedge-broker-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/broker
       - name: Mosquitto and the load
         run: |
-          chmod +x "$RUNNER_TEMP/tedge/tedge"
+          chmod +x "$RUNNER_TEMP/broker/tedge-broker"
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends mosquitto
           sudo systemctl disable --now mosquitto || true
@@ -456,12 +450,12 @@ jobs:
           go build -o flashwear ./cmd/flashwear
       - name: tedge-broker, defaults
         run: |
-          sudo MAX_KIB_PER_MIN=50 ./flashwear.sh tedge-broker "$RUNNER_TEMP/tedge/tedge" 3m \
+          sudo MAX_KIB_PER_MIN=50 ./flashwear.sh tedge-broker "$RUNNER_TEMP/broker/tedge-broker" 3m \
             | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: tedge-broker, with the TEDGE stream
+      - name: tedge-broker, with a stream of all messages
         run: |
-          sudo ./flashwear.sh tedge-broker "$RUNNER_TEMP/tedge/tedge" 3m "broker.stream.enable = true" \
-            | tail -n 1 | sed 's/tedge-broker/tedge-broker, TEDGE stream/' | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo ./flashwear.sh tedge-broker "$RUNNER_TEMP/broker/tedge-broker" 3m stream \
+            | tail -n 1 | sed 's/tedge-broker/tedge-broker, with a stream/' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: mosquitto (reference)
         run: |
           sudo ./flashwear.sh mosquitto "$(command -v mosquitto || echo /usr/sbin/mosquitto)" 3m \
@@ -478,25 +472,25 @@ jobs:
         kind: [tedge-broker, mosquitto]
     defaults:
       run:
-        working-directory: tests/broker-bench
+        working-directory: tests/bench
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: tests/broker-bench/go.mod
-          cache-dependency-path: tests/broker-bench/go.sum
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
       - uses: actions/download-artifact@v8
         if: matrix.kind == 'tedge-broker'
         with:
-          name: tedge-x86_64-unknown-linux-musl
-          path: ${{ runner.temp }}/tedge
+          name: tedge-broker-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/broker
       - name: Broker
         env:
           KIND: ${{ matrix.kind }}
         run: |
           if [ "$KIND" = tedge-broker ]; then
-            chmod +x "$RUNNER_TEMP/tedge/tedge"
-            echo "BIN=$RUNNER_TEMP/tedge/tedge" >> "$GITHUB_ENV"
+            chmod +x "$RUNNER_TEMP/broker/tedge-broker"
+            echo "BIN=$RUNNER_TEMP/broker/tedge-broker" >> "$GITHUB_ENV"
           else
             sudo apt-get update -q
             sudo apt-get install -y -q --no-install-recommends mosquitto
