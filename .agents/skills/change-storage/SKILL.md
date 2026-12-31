@@ -34,5 +34,5 @@ doubt, it is not small.
 7. Ask for a review with `review-change` that is told to look for a state in step 1 that
    is missing. If you rewrite the fix after it, ask for another one.
 
-Done when all of it passes and the pull request has the list of step 1. A person approves
-every change of the storage.
+Done when all of it passes and the pull request has the list of step 1. Merge it only then: the
+required checks include neither `evidence` nor the review.

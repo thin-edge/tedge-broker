@@ -44,7 +44,7 @@ The result is a decision for every change of the release, and pull requests with
 6. **Apply what applies**, one commit for each fix together with its test, which you have seen fail
    without it. What a client cannot see, such as a full disk or a damaged file, gets a unit test.
    Follow `change-storage` for storage, and `add-protocol-feature` for a new feature.
-7. **Split it into pull requests** that a person can judge:
+7. **Split it into pull requests** that can be judged:
    - what changes the storage, or when something is acknowledged or deleted: on its own
    - the rest, with the new version, the tests for `covered`, and `docs/upstream.md`. What changes
      who may log in, or what they may do, comes first in its description
@@ -57,7 +57,7 @@ The result is a decision for every change of the release, and pull requests with
    that is not out of scope, and the others by what they are about. `just upstream-check <tag>` has
    to pass.
 9. **Run** `just check`, `just conformance`, `just reference nats` and `just guards`, and ask for an
-   independent review with `review-change` of each pull request, before a person looks at it. In the
+   independent review with `review-change` of each pull request, before it is merged. In the
    trial of this skill, the reviewers found two bugs that lost messages, after all suites were
    green.
 

@@ -83,13 +83,21 @@ processes that you did not start: the machine may run a real thin-edge.io.
    running on the machine: load makes tests fail that depend on time.
 7. Commit with `git commit -s`, and [Conventional Commits](https://www.conventionalcommits.org)
    as the message.
+8. Merge your pull request yourself, with a merge commit, once
+   - all required checks are green for its last commit,
+   - the last round of the review found nothing to fix, and the pull request says so,
+   - what the skill asks for has passed, such as `evidence` for a change of the storage: the
+     required checks do not include it,
+   - and it is none of the changes below that a person has to approve.
+
+   Look at the checks of `main` afterwards. If one fails, fix it or revert the change first.
 
 ### What an agent must not do
 
-- Approve or merge its own change, or ask another agent to do so against a failing check.
+- Merge against a failing or missing check, or change the settings of the repository to do so.
 - Make a check pass by weakening it. Removing or skipping a test, relaxing an assertion,
   raising a limit or a timeout, `#[allow]`, and changes to workflows, `scripts/`, this file or
-  the skills need the approval of a person (`.github/CODEOWNERS`). `just guards`
+  the skills need the approval of a person (`.github/CODEOWNERS`), as no check can tell. `just guards`
   lists what counts. If a test is wrong, say why, and show it against the reference.
 - Retry a test that fails now and then until it passes. Find the reason: this is where bugs
   that lose messages show first.
