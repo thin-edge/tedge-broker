@@ -23,8 +23,8 @@ a Rust library.
 - **A power cut, and rarely a crash, can lose the last value of a key** if a new one was stored
   shortly before, by default within the last minute: the old one may be gone from the disk before
   the new one is there. This affects key/value buckets, the object store, and other streams with
-  `max_msgs_per_subject` or rollups. A retained
-  MQTT message is affected only if the new one could not be written, as on a full disk.
+  `max_msgs_per_subject` or rollups. A retained MQTT message is
+  affected only if the new one could not be written, as on a full disk.
 - **A consumer can miss new messages after a restart** in two rare cases: its file could not be
   read at one start but can be at the next, or it was deleted while the disk was full, and a
   crash followed by a power cut brings it back.
@@ -41,4 +41,5 @@ a Rust library.
 - **If the system refuses to remove a file**, for example because of an error of the disk, or on a
   full disk with macOS (APFS), deleted or acknowledged messages can come back after a restart. If
   it still refuses at the start, the stream is missing until the file can be removed and the
-  broker is started again. Its messages are not lost.
+  broker is started again. The same goes for the messages queued for MQTT sessions and for
+  retained messages. What is on the disk is not lost.

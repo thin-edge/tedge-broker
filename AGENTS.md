@@ -7,8 +7,8 @@ broker; people decide on releases, security reports and the rules themselves.
 
 A message broker for small devices, in Rust. MQTT and NATS clients share one namespace,
 and JetStream streams store messages. It is made for thin-edge.io, to be embedded as
-a library in place of mosquitto. [docs/design.md](docs/design.md) explains how it works and maps the modules,
-[COMPATIBILITY.md](COMPATIBILITY.md) says what is supported.
+a library in place of mosquitto. [docs/design.md](docs/design.md) explains how it works and
+maps the modules, [COMPATIBILITY.md](COMPATIBILITY.md) says what is supported.
 
 The references define correct behavior: nats-server for NATS, JetStream and leaf nodes,
 mosquitto for MQTT. Clustering, gateways and hub mode for leaf nodes are out of scope.
