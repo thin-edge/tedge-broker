@@ -6,8 +6,9 @@ use it at the same time and see the same messages, and
 written in Rust, and made for [thin-edge.io](https://thin-edge.io), which can use it
 in place of mosquitto.
 
-> **Status:** not released yet. Everything in [COMPATIBILITY.md](COMPATIBILITY.md) is
-> tested, but it has not run on devices in production.
+> **Status:** not ready for production. Everything in [COMPATIBILITY.md](COMPATIBILITY.md) is
+> tested, but it has not run on devices in production. Releases before 1.0 are previews to
+> try out, with the known problems in [CHANGELOG.md](CHANGELOG.md).
 
 NATS is a trademark of its owner. This project is compatible with NATS clients, and
 not affiliated with the NATS project.
@@ -42,10 +43,69 @@ only passed on, and is a single static program of less than 5 MB.
 [COMPATIBILITY.md](COMPATIBILITY.md) lists each feature against nats-server and
 mosquitto, and what is missing. Clustering is out of scope.
 
-## Running it
+## Try it
+
+Each [release](https://github.com/thin-edge/tedge-broker/releases) has an archive for each of
+these systems, with the program and a configuration to start with:
+
+| `uname -sm` | Archive |
+|---|---|
+| `Linux x86_64` | `x86_64-unknown-linux-musl` |
+| `Linux aarch64` | `aarch64-unknown-linux-musl` |
+| `Linux armv7l` | `armv7-unknown-linux-musleabihf` |
+| `Linux armv6l` | `arm-unknown-linux-musleabihf`, or `arm-unknown-linux-musleabi` without hardware floating point |
+| `Linux i686` | `i686-unknown-linux-musl` |
+| `Linux riscv64` | `riscv64gc-unknown-linux-musl` |
+| `Darwin arm64` | `aarch64-apple-darwin` |
+| `Darwin x86_64` | `x86_64-apple-darwin` |
+
+Those with `musl` run on every Linux. The ones with `gnu` in place of `musl` use the glibc of
+the system, 2.17 or later (2.27 on riscv64). If there is no release or no archive for
+your system, as for Windows, build the broker [from its source](#running-it).
+
+Download the one for your system and check it. On macOS, use `curl` as here: the programs are
+not signed by a known developer, and macOS refuses to start such a program if a browser
+downloaded it.
 
 ```sh
-cargo run -- -c broker.conf
+version=0.1.0
+target=aarch64-unknown-linux-musl
+url=https://github.com/thin-edge/tedge-broker/releases/download/v$version
+curl -fLO "$url/tedge-broker-$version-$target.tar.gz" -O "$url/SHA256SUMS"
+grep -F -- "-$target.tar.gz" SHA256SUMS | sha256sum -c    # on macOS: shasum -a 256 -c
+tar -xzf "tedge-broker-$version-$target.tar.gz"
+cd "tedge-broker-$version-$target"
+```
+
+Start it. These are not the usual ports 4222 and 1883, so it leaves a broker that runs already
+alone. It listens on 127.0.0.1 only, and stores in the current directory:
+
+```sh
+./tedge-broker -c tedge-broker.conf --nats 14222 --mqtt 11883
+```
+
+MQTT and NATS clients see the same messages. The levels of a name are separated by `/` in
+MQTT, and by `.` in NATS. In a second terminal, subscribe with one of these, from the clients
+of [mosquitto](https://mosquitto.org/download/) and of [NATS](https://github.com/nats-io/natscli):
+
+```sh
+mosquitto_sub -h 127.0.0.1 -p 11883 -v -t 'demo/#'
+nats --server 127.0.0.1:14222 sub 'demo.>'
+```
+
+and publish with both in a third one:
+
+```sh
+mosquitto_pub -h 127.0.0.1 -p 11883 -t demo/mqtt -m hello
+nats --server 127.0.0.1:14222 pub demo.nats hello
+```
+
+## Running it
+
+From the source, with the Rust version in [rust-toolchain.toml](rust-toolchain.toml):
+
+```sh
+cargo run --release -- -c broker.conf
 ```
 
 with the configuration file
