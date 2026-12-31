@@ -1323,22 +1323,37 @@ impl Stream {
         if !self.config.is_interest() {
             return;
         }
+        if self.consumers.is_empty() {
+            let state = self.store.state();
+            // A purge writes a file first. On a full disk it cannot, but removing
+            // one message after the other can still make room.
+            if state.msgs > 0 && self.store.purge().is_err() {
+                self.unremoved.insert_range(state.first_seq, state.last_seq);
+                // At once: after a restart nobody would know of them. What fails
+                // is tried again later.
+                let _ = self.remove_unremoved();
+            }
+            return;
+        }
         let mut next = 0;
         while let Some(seq) = self.store.next_seq_from(next) {
             next = seq + 1;
-            if !self.consumers.is_empty() {
-                // Without its subject nobody can tell who needs it: one that
-                // cannot be read stays, and those after it are looked at
-                let msg = self.store.get(seq).map_err(ApiError::from);
-                log_change(&mut self.errors.read, &msg, || {
-                    format!("Reading consumed messages of stream {}", self.name)
-                });
-                let Ok(Some(msg)) = msg else {
-                    continue;
-                };
-                if self.consumers.values().any(|c| c.needs(seq, &msg.subject)) {
+            // Without its subject nobody can tell who needs it: one that cannot
+            // be read stays, and those after it are looked at
+            let msg = self.store.get(seq).map_err(ApiError::from);
+            log_change(&mut self.errors.read, &msg, || {
+                format!("Reading consumed messages of stream {}", self.name)
+            });
+            let msg = match msg {
+                Ok(Some(msg)) => msg,
+                Ok(None) => continue,
+                Err(_) => {
+                    next = self.store.next_after_failed(seq);
                     continue;
                 }
+            };
+            if self.consumers.values().any(|c| c.needs(seq, &msg.subject)) {
+                continue;
             }
             // Once one fails, the others most likely do too. They are removed
             // later: whoever asked for this cannot do more about it.
@@ -1402,7 +1417,23 @@ impl Stream {
             self.unremoved.clear();
         }
         while let Some(seq) = self.unremoved.first() {
-            let msg = self.store.get(seq).ok().flatten();
+            // Not one by one where there are none: it may be a long way
+            let next = self.store.next_seq_from(seq).unwrap_or(u64::MAX);
+            if next > seq {
+                self.unremoved.remove_range(seq, next - 1);
+                continue;
+            }
+            let msg = self.store.get(seq).map_err(ApiError::from);
+            if msg.is_err() && self.config.is_interest() {
+                // As in `drop_uninteresting`
+                log_change(&mut self.errors.read, &msg, || {
+                    format!("Reading consumed messages of stream {}", self.name)
+                });
+                let next = self.store.next_after_failed(seq);
+                self.unremoved.remove_range(seq, next - 1);
+                continue;
+            }
+            let msg = msg.ok().flatten();
             if self.remove_consumed(seq)? {
                 // A consumer that was created meanwhile may count on it
                 let subject = msg.as_ref().map(|m| &m.subject[..]);

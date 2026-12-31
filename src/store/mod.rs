@@ -195,6 +195,8 @@ struct Segment {
     /// How many of its messages are still stored, and their bytes
     msgs: u64,
     live: u64,
+    /// Whether `live` has the guessed size of a message that could not be read
+    guessed: bool,
     /// Rewritten once no more than this is live, after an earlier rewrite
     compact_at: u64,
     path: Utf8PathBuf,
@@ -266,6 +268,9 @@ pub struct StreamStore {
     /// Closed segments written to since their last sync
     unsynced: Vec<(Utf8PathBuf, File)>,
     retired: Vec<Retired>,
+    /// How often a segment was read for its index
+    #[cfg(test)]
+    pub(crate) loads: usize,
     /// Segment files were created or removed since the directory's last sync
     dir_dirty: bool,
     last_sync: Instant,
@@ -427,6 +432,8 @@ impl StreamStore {
             dirty: false,
             unsynced: Vec::new(),
             retired: Vec::new(),
+            #[cfg(test)]
+            loads: 0,
             dir_dirty: false,
             last_sync: Instant::now(),
             sync_taken: 0,
@@ -513,6 +520,7 @@ impl StreamStore {
                 len: scan.len,
                 msgs,
                 live,
+                guessed: false,
                 compact_at: u64::MAX,
                 path,
                 index,
@@ -955,6 +963,16 @@ impl StreamStore {
         (seq <= self.last_seq).then_some(seq)
     }
 
+    /// Where to go on after a message that could not be read. If nothing of its
+    /// segment can be, that is the next one: to try each message would read the
+    /// file once for each.
+    pub fn next_after_failed(&self, seq: u64) -> u64 {
+        match self.segment_of(seq) {
+            Some(i) if self.segments[i].index.is_none() => self.next_segment_start(seq),
+            _ => seq + 1,
+        }
+    }
+
     /// The first sequence of the first segment after `seq`, or `u64::MAX`
     fn next_segment_start(&self, seq: u64) -> u64 {
         let i = self.segments.partition_point(|s| s.first_seq <= seq);
@@ -1261,6 +1279,7 @@ impl StreamStore {
             len: 0,
             msgs: 0,
             live: 0,
+            guessed: false,
             compact_at: u64::MAX,
             path,
             index: Some(SegmentIndex {
@@ -1434,17 +1453,29 @@ impl StreamStore {
     /// Takes a message of segment `i` out of the counts, whose size is looked up
     /// unless it is given
     fn uncount(&mut self, i: usize, seq: u64, len: Option<u32>) -> Result<(), StoreError> {
-        let len = match len.map_or_else(|| self.entry(i, seq).map(|entry| entry.len), Ok) {
-            Ok(len) => u64::from(len),
+        let known = match len {
+            Some(len) => {
+                self.count_again(i);
+                Ok(Some(len))
+            }
+            // Still not: trying again would read it twice for each message
+            None if !self.count_again(i) => Ok(None),
+            None => self.entry(i, seq).map(|entry| Some(entry.len)),
+        };
+        let len = match known {
+            Ok(Some(len)) => u64::from(len),
             // It cannot be read, maybe only for now, but has to be removable. It
             // counts as one of average size: with none, `max_bytes` would go on
             // removing messages until the segment is empty.
-            Err(StoreError::Corrupt { .. } | StoreError::Io { .. }) => {
-                let segment = &self.segments[i];
+            Ok(None) | Err(StoreError::Corrupt { .. } | StoreError::Io { .. }) => {
+                let segment = &mut self.segments[i];
+                segment.guessed = true;
                 segment.live.div_ceil(segment.msgs.max(1))
             }
             Err(e) => return Err(e),
         };
+        // The store has no more bytes than its segments, or it counts too few
+        let len = len.min(self.segments[i].live);
         self.msgs = self.msgs.saturating_sub(1);
         self.bytes = self.bytes.saturating_sub(len);
         let segment = &mut self.segments[i];
@@ -1456,6 +1487,28 @@ impl StreamStore {
             segment.live = 0;
         }
         Ok(())
+    }
+
+    /// Replaces the guessed size of segment `i` if it can be read again; returns
+    /// whether its size is right
+    fn count_again(&mut self, i: usize) -> bool {
+        if !self.segments[i].guessed {
+            return true;
+        }
+        if self.load_index(i).is_err() {
+            return false;
+        }
+        let segment = &mut self.segments[i];
+        let entries = &segment.index.as_ref().expect("just loaded").entries;
+        let live: u64 = (segment.first_seq..segment.next_seq)
+            .zip(entries)
+            .filter(|(seq, _)| *seq >= self.first_seq && !self.deleted.contains(*seq))
+            .map(|(_, entry)| u64::from(entry.len))
+            .sum();
+        self.bytes = (self.bytes + live).saturating_sub(segment.live);
+        segment.live = live;
+        segment.guessed = false;
+        true
     }
 
     /// Removes segment `i` if all its messages are gone, and rewrites it if
@@ -1639,6 +1692,7 @@ impl StreamStore {
         let segment = &mut self.segments[i];
         self.bytes = (self.bytes + live).saturating_sub(segment.live);
         segment.live = live;
+        segment.guessed = false;
         segment.index = None;
         segment.len = out.len() as u64;
         segment.last_ts = last_ts;
@@ -1722,6 +1776,10 @@ impl StreamStore {
     fn load_index(&mut self, i: usize) -> Result<(), StoreError> {
         if self.segments[i].index.is_some() {
             return Ok(());
+        }
+        #[cfg(test)]
+        {
+            self.loads += 1;
         }
         let first_seq = self.segments[i].first_seq;
         self.evict_indexes(self.config.cached_segments.saturating_sub(1));

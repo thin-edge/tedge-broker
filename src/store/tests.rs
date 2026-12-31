@@ -308,6 +308,39 @@ fn the_limits_do_not_remove_more_if_a_segment_cannot_be_read_for_now() {
 }
 
 #[test]
+fn the_size_is_right_again_once_a_segment_can_be_read_again() {
+    let t = TestStore::new();
+    let config = StoreConfig {
+        segment_size: 9_000,
+        ..StoreConfig::default()
+    };
+    let mut store = t.open(config.clone());
+    for _ in 0..5 {
+        for size in [10, 10, 9_000] {
+            append(&mut store, "s", &"x".repeat(size));
+        }
+    }
+    let paths: Vec<_> = store.segments.iter().map(|s| s.path.clone()).collect();
+    assert_eq!(paths.len(), 5, "three messages in each segment");
+    drop(store);
+    let mut store = t.open(config.clone());
+    for (i, path) in paths[..4].iter().enumerate() {
+        let first = i as u64 * 3 + 1;
+        // Counts as a share of the segment, instead of 10 bytes
+        while_away(path, || store.delete(first).unwrap());
+        // The largest and the last, or a small one
+        store.delete(first + 2).unwrap();
+        if i % 2 == 0 {
+            store.delete(first + 1).unwrap();
+        }
+    }
+    let state = store.state();
+    assert_eq!(state.msgs, 5);
+    drop(store);
+    assert_eq!(t.open(config).state(), state);
+}
+
+#[test]
 fn deleted_messages_do_not_come_back_if_a_segment_cannot_be_read_for_now() {
     let t = TestStore::new();
     let config = StoreConfig {
