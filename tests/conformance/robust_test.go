@@ -3,7 +3,7 @@ package conformance
 // Hostile and malformed input: a client that sends garbage, claims more
 // than it sends, or breaks the protocol loses its own connection, and the
 // broker keeps serving everyone else. The fuzz targets in
-// crates/core/tedge_broker/fuzz look for crashes in the same parsers; these
+// fuzz/ look for crashes in the same parsers; these
 // tests pin down what a client sees.
 
 import (

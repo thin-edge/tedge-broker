@@ -1,4 +1,4 @@
-module github.com/thin-edge/thin-edge.io/tests/broker-conformance
+module github.com/thin-edge/tedge-broker/tests/conformance
 
 go 1.27.0
 

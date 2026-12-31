@@ -2,12 +2,10 @@
 # Benchmark tedge-broker next to nats-server and mosquitto and write a
 # Markdown table. Any broker can be left out by leaving its variable empty.
 #
-#   TEDGE=../../target/release/tedge NATS_SERVER=/path/to/nats-server \
+#   TEDGE_BROKER=../../target/release/tedge-broker NATS_SERVER=/path/to/nats-server \
 #   MOSQUITTO=$(command -v mosquitto) ./run.sh [<output-dir>] [-- brokerbench flags]
 #
 # Writes <output-dir>/results.md and results.json (default: ./results).
-# TEDGE is the tedge binary: it is measured as a standalone tedge-broker,
-# and idle as `tedge run all` with broker.enable unless RUN_ALL=0.
 # LABEL names the platform in the heading. Flags after -- go to brokerbench
 # (go run . -h lists them), e.g. -- -runs 5 -only idle,conns
 set -eu
@@ -23,9 +21,8 @@ fi
 abs() { (cd "$(dirname "$1")" && echo "$(pwd)/$(basename "$1")"); }
 
 set -- -out "$out" -label "${LABEL:-$(uname -sm)}" "$@"
-if [ -n "${TEDGE:-}" ]; then
-    set -- "$@" -broker "tedge-broker=$(abs "$TEDGE")"
-    [ "${RUN_ALL:-1}" = 0 ] || set -- "$@" -broker "tedge-run-all=$(abs "$TEDGE")"
+if [ -n "${TEDGE_BROKER:-}" ]; then
+    set -- "$@" -broker "tedge-broker=$(abs "$TEDGE_BROKER")"
 fi
 [ -z "${NATS_SERVER:-}" ] || set -- "$@" -broker "nats=$(abs "$NATS_SERVER")"
 [ -z "${MOSQUITTO:-}" ] || set -- "$@" -broker "mosquitto=$(abs "$MOSQUITTO")"

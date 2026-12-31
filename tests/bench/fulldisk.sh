@@ -2,10 +2,10 @@
 # Full-disk test for tedge-broker: whatever it acknowledged while the disk was
 # full must still be there afterwards, and it must keep running and start.
 #
-#   sudo ./fulldisk.sh <tedge-binary> [<sync interval>] [<seconds per phase>]
+#   sudo ./fulldisk.sh <tedge-broker binary> [<sync interval>] [<seconds per phase>]
 #
-#   sudo ./fulldisk.sh /usr/bin/tedge 1m 5
-#   sudo ./fulldisk.sh /usr/bin/tedge always 5
+#   sudo ./fulldisk.sh /usr/bin/tedge-broker 1m 5
+#   sudo ./fulldisk.sh /usr/bin/tedge-broker always 5
 #
 # Needs Linux, root, /run on a tmpfs, and the powercut binary (go build
 # ./cmd/powercut) in $POWERCUT or next to this script. The state directory is
@@ -51,8 +51,6 @@ trap cleanup EXIT
 
 mkdir -p "$disk"
 mount -t tmpfs -o size=16m tmpfs "$disk"
-ln -sf "$bin" "$work/tedge-broker"
-printf 'user = "root"\ngroup = "root"\n' > "$work/system.toml"
 cat > "$work/broker.conf" <<EOF
 server_name: fulldisk
 listen: ${nats#nats://}
@@ -70,7 +68,7 @@ mqtt {
 EOF
 
 start_broker() {
-    "$work/tedge-broker" -c "$work/broker.conf" --config-dir "$work" >> "$work/broker.log" 2>&1 &
+    "$bin" -c "$work/broker.conf" >> "$work/broker.log" 2>&1 &
     broker_pid=$!
     for _ in $(seq 100); do
         if (exec 3<>"/dev/tcp/127.0.0.1/${MQTT_PORT:-11883}") 2>/dev/null; then return; fi

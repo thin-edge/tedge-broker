@@ -1,4 +1,4 @@
-module github.com/thin-edge/thin-edge.io/tests/broker-bench
+module github.com/thin-edge/tedge-broker/tests/bench
 
 go 1.26.3
 

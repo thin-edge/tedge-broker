@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/eclipse/paho.mqtt.golang"
+	"github.com/nats-io/nats.go"
 )
 
 type counters struct{ writes, sectors, flushes int64 }
@@ -46,7 +47,14 @@ func main() {
 	size := flag.Int("size", 200, "payload bytes")
 	duration := flag.Duration("duration", time.Minute, "how long to publish")
 	label := flag.String("label", "", "name for the result line")
+	stream := flag.String("stream", "", "NATS URL of the broker, to keep te.> in a stream as thin-edge.io can")
 	flag.Parse()
+	if *stream != "" {
+		if err := addStream(*stream); err != nil {
+			fmt.Fprintln(os.Stderr, "flashwear:", err)
+			os.Exit(1)
+		}
+	}
 
 	connect := func(id string, clean bool, handler mqtt.MessageHandler) mqtt.Client {
 		o := mqtt.NewClientOptions().AddBroker("tcp://" + *addr).SetClientID(id).SetCleanSession(clean).
@@ -96,6 +104,24 @@ func main() {
 	for _, c := range append(clients, mapper, bridge) {
 		c.Disconnect(100)
 	}
+}
+
+// addStream adds the stream of thin-edge.io's broker.stream.*, with its defaults
+func addStream(url string) error {
+	nc, err := nats.Connect(url)
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		return err
+	}
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name: "TEDGE", Subjects: []string{"te.>"}, Storage: nats.FileStorage, Discard: nats.DiscardOld,
+		MaxAge: 7 * 24 * time.Hour, MaxBytes: 64 << 20,
+	})
+	return err
 }
 
 func wait(t mqtt.Token) {

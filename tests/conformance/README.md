@@ -1,6 +1,6 @@
 # Broker conformance suite
 
-Black-box tests that hold `tedge-broker` (crate `crates/core/tedge_broker`) to
+Black-box tests that hold `tedge-broker` to
 the behaviour of the reference brokers, nats-server and mosquitto. The tests
 use only the official client libraries ([nats.go](https://github.com/nats-io/nats.go)
 and [Eclipse Paho](https://github.com/eclipse/paho.mqtt.golang)) and talk to a
@@ -8,15 +8,14 @@ broker process over TCP, so the same test runs unchanged against every broker.
 
 A feature counts as compatible when its tests pass against the reference broker
 first and then against tedge-broker. CI runs the suite on every change to the
-broker (see `.github/workflows/broker-conformance.yml`) and weekly against the
+broker (see `.github/workflows/conformance.yml`) and weekly against the
 latest nats-server and client libraries, so upstream drift shows up as a red run.
 
 ## Running it locally
 
 You need Go (the version in `go.mod`), and the brokers to test:
 
-- tedge-broker: build `tedge` and point a symlink named `tedge-broker` at it.
-  The multi-call binary picks the broker from that name.
+- tedge-broker: `cargo build`.
 - nats-server: a release binary from <https://github.com/nats-io/nats-server/releases>
   (CI pins 2.15.3).
 - mosquitto: from your distribution (`apt install mosquitto`, `brew install mosquitto`).
@@ -24,10 +23,8 @@ You need Go (the version in `go.mod`), and the brokers to test:
 
 ```sh
 # from the repository root
-cargo build -p tedge
-ln -sf "$PWD/target/debug/tedge" target/debug/tedge-broker
-
-cd tests/broker-conformance
+cargo build
+cd tests/conformance
 ./run.sh tedge-broker ../../target/debug/tedge-broker
 ./run.sh nats /path/to/nats-server
 ./run.sh mosquitto "$(command -v mosquitto)"
@@ -54,7 +51,7 @@ printed.
 | Variable | Meaning |
 |---|---|
 | `BROKER_KIND` | `nats`, `mosquitto`, `tedge-broker` or `mqtt-cmd` (required). `cats`, the suite's old name for tedge-broker, still works. |
-| `BROKER_BIN` | Path to the broker binary (required). For tedge-broker, a symlink named `tedge-broker` to `tedge`. |
+| `BROKER_BIN` | Path to the broker binary (required). |
 | `BROKER_TIERS` | Comma-separated tiers to run instead of the kind's defaults, e.g. `core,js`. An unknown tier is an error. |
 | `BROKER_STRICT` | `1` turns the relaxed checks for known reference deviations (below) back into failures. |
 | `BROKER_ARGS` | For `mqtt-cmd`: the broker's arguments; `{mqtt_port}` and `{store}` are substituted. |

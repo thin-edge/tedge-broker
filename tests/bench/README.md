@@ -1,10 +1,9 @@
 # Broker benchmark
 
-Measures the footprint and speed of tedge-broker (crate
-`crates/core/tedge_broker`) next to nats-server and mosquitto, with the
+Measures the footprint and speed of tedge-broker next to nats-server and mosquitto, with the
 official client libraries, and writes a Markdown table. Every broker gets
 the same nats-server style configuration file as in the conformance suite
-(`tests/broker-conformance`) and runs on free ports on 127.0.0.1 in a
+(`tests/conformance`) and runs on free ports on 127.0.0.1 in a
 temporary directory, so a broker already running on the machine is not
 touched.
 
@@ -14,25 +13,24 @@ On the machine itself (macOS gives RSS only; Linux also anonymous memory
 and threads):
 
 ```sh
-cargo build --release -p tedge
-cd tests/broker-bench
-TEDGE=../../target/release/tedge \
+cargo build --release
+cd tests/bench
+TEDGE_BROKER=../../target/release/tedge-broker \
 NATS_SERVER=/path/to/nats-server \
 MOSQUITTO=$(command -v mosquitto) \
 ./run.sh                       # writes results/results.md and results.json
 ./run.sh results -- -runs 5 -only idle,conns   # brokerbench flags after --
 ```
 
-On Linux with musl, as on a device, in a container (`containers/broker-bench`):
+On Linux with musl, as on a device, in a container:
 
 ```sh
-tests/broker-bench/docker.sh                                 # this machine's architecture
-CPUS=2 MEMORY=512m tests/broker-bench/docker.sh              # limit the container like a small device
-PLATFORMS="linux/arm64 linux/amd64" tests/broker-bench/docker.sh
+tests/bench/docker.sh                                 # this machine's architecture
+CPUS=2 MEMORY=512m tests/bench/docker.sh              # limit the container like a small device
+PLATFORMS="linux/arm64 linux/amd64" tests/bench/docker.sh
 ```
 
-`docker.sh` cross-compiles `tedge` with `cargo zigbuild --release` (the
-packaged release profile) for each platform, builds nats-server from its
+`docker.sh` cross-compiles the broker with `scripts/build-release.sh` for each platform, builds nats-server from its
 tagged Go module and installs Alpine's mosquitto, then writes
 `results/<arch>/results.md`. A foreign platform runs under QEMU: its memory
 figures hold, its throughput figures do not.
@@ -57,8 +55,6 @@ reports the median.
 | MQTT QoS 1, stored in a stream | as QoS 1, with a stream capturing the topic, so each PUBACK waits for the store |
 | MQTT messages dropped | messages a broker dropped for the subscriber (mosquitto's `max_queued_messages`) |
 | Peak RSS | sampled every 50 ms during the throughput runs |
-| `tedge-run-all` column | `tedge run all` with `broker.enable`: the broker in one process with the agent (no cloud configured), idle |
-
 | MQTT QoS 0 / QoS 1, raw client | 1,000,000 messages with a minimal MQTT client (`mqttraw`), from 1 and from 10 publishers. The Paho client is the limit in the rows above; here it is the broker |
 | ..., persistent session / stored in a stream | as QoS 1 with 10 publishers, for a subscriber with a persistent session, and with a stream capturing the topic |
 
@@ -74,7 +70,7 @@ device from `/sys/block`. It needs root, as it mounts a loop device:
 
 ```sh
 go build -o flashwear ./cmd/flashwear
-sudo ./flashwear.sh tedge-broker /path/to/tedge 2m
+sudo ./flashwear.sh tedge-broker /path/to/tedge-broker 2m
 sudo ./flashwear.sh mosquitto /usr/sbin/mosquitto 2m
 ```
 
@@ -89,7 +85,7 @@ time, and lose nothing for a client that is connected. It needs root and systemd
 
 ```sh
 go build -o smallmem ./cmd/smallmem
-sudo ./smallmem.sh /path/to/tedge 24M
+sudo ./smallmem.sh /path/to/tedge-broker 24M
 ```
 
 `vdevice.sh` does the same on a virtual device: an emulated board with one
@@ -98,11 +94,11 @@ kernel, the program and the broker's files share that memory, as on a real one.
 It needs QEMU, but no root, and runs on macOS, too:
 
 ```sh
-./vdevice.sh /path/to/tedge-for-armv7
+./vdevice.sh /path/to/tedge-broker-for-armv7
 # A board of which Linux gets 21 MiB
-MEMORY=42 ./vdevice.sh /path/to/tedge-for-armv7
+MEMORY=42 ./vdevice.sh /path/to/tedge-broker-for-armv7
 # Without limits: the kernel ends the broker, as it runs out of memory
-./vdevice.sh /path/to/tedge-for-armv7 "max_queued_bytes: 0" "max_total_queued_bytes: 0"
+./vdevice.sh /path/to/tedge-broker-for-armv7 "max_queued_bytes: 0" "max_total_queued_bytes: 0"
 ```
 
 It shows what fits into the memory, not how fast a real device is.

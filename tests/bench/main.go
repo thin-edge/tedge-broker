@@ -2,7 +2,7 @@
 // nats-server and mosquitto, and writes a Markdown table.
 //
 //	go run . -broker tedge-broker=/path/to/tedge -broker nats=/path/to/nats-server \
-//	    -broker mosquitto=/usr/sbin/mosquitto -broker tedge-run-all=/path/to/tedge -out results
+//	    -broker mosquitto=/usr/sbin/mosquitto -out results
 //
 // Every broker runs on free ports on 127.0.0.1 in a temporary directory.
 // See README.md for what each row measures.
@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thin-edge/thin-edge.io/tests/broker-bench/mqttraw"
+	"github.com/thin-edge/tedge-broker/tests/bench/mqttraw"
 )
 
 type brokerFlag []string
@@ -43,7 +43,7 @@ type result map[string]float64
 
 func main() {
 	var brokers brokerFlag
-	flag.Var(&brokers, "broker", "kind=binary, repeatable; kinds: tedge-broker, tedge-run-all (the tedge binary for both), nats, mosquitto")
+	flag.Var(&brokers, "broker", "kind=binary, repeatable; kinds: tedge-broker, nats, mosquitto")
 	out := flag.String("out", "results", "directory for results.md and results.json")
 	label := flag.String("label", "", "text for the heading, such as the platform")
 	var o options
@@ -131,7 +131,7 @@ func measure(kind, bin string, o options) (result, error) {
 			r["threads"] = float64(t)
 		}
 		logf("idle: RSS %d KiB, anonymous %d KiB", idle.rss, idle.anon)
-		if o.want("conns") && kind != KindTedgeRunAll && hasNATS(kind) {
+		if o.want("conns") && hasNATS(kind) {
 			if err := perClient(r, "nats_client_kib", b, idle, func() (func(), error) {
 				return holdNATS(b.natsURL(), o.conns, o.subs)
 			}, o); err != nil {
@@ -142,7 +142,7 @@ func measure(kind, bin string, o options) (result, error) {
 		b.stop()
 		// MQTT clients on a fresh broker: memory the NATS clients freed
 		// would otherwise be reused and hide part of the cost
-		if o.want("conns") && kind != KindTedgeRunAll {
+		if o.want("conns") {
 			b, err := startBroker(kind, bin, o.workDir)
 			if err != nil {
 				return nil, err
@@ -160,10 +160,6 @@ func measure(kind, bin string, o options) (result, error) {
 			}
 		}
 	}
-	if kind == KindTedgeRunAll {
-		return r, nil
-	}
-
 	b, err := startBroker(kind, bin, o.workDir)
 	if err != nil {
 		return nil, err

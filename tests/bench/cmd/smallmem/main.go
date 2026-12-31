@@ -25,7 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/thin-edge/thin-edge.io/tests/broker-bench/mqttraw"
+	"github.com/thin-edge/tedge-broker/tests/bench/mqttraw"
 )
 
 func main() {

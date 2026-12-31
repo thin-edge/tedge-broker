@@ -1,7 +1,9 @@
 #!/bin/sh
 # Measures what a broker writes to the disk under the load of a gateway.
 #
-# usage: flashwear.sh tedge-broker|mosquitto <binary> [duration] [tedge.toml lines]
+# usage: flashwear.sh tedge-broker|mosquitto <binary> [duration] [stream]
+#
+# With "stream", tedge-broker also keeps the messages in a JetStream stream.
 #
 # The broker's state is on an ext4 file system of its own, on a loop device, so
 # that nothing else writes to it. RATE is the messages per second of each of 10
@@ -12,7 +14,7 @@ set -eu
 kind=$1
 bin=$(realpath "$2")
 duration=${3:-2m}
-extra=${4:-}
+stream=${4:-}
 rate=${RATE:-1}
 port=${PORT:-21883}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -47,16 +49,15 @@ mosquitto)
     "$bin" -c "$work/config/mosquitto.conf" > "$work/log" 2>&1 &
     ;;
 tedge-broker)
-    ln -s "$bin" "$work/tedge-broker"
-    printf 'user = "root"\ngroup = "root"\n' > "$work/config/system.toml"
-    cat > "$work/config/tedge.toml" <<EOF
-mqtt.bind.port = $port
-broker.nats.bind.port = $((port + 1000))
-broker.state.path = "$work/state/broker"
-run.path = "$work/run"
-$extra
+    nats=127.0.0.1:$((port + 1000))
+    cat > "$work/config/broker.conf" <<EOF
+listen: $nats
+max_payload: 268435455
+jetstream { store_dir: "$work/state/broker", runtime_dir: "$work/run/tedge-broker" }
+mqtt { listen: 127.0.0.1:$port }
 EOF
-    "$work/tedge-broker" --config-dir "$work/config" > "$work/log" 2>&1 &
+    "$bin" -c "$work/config/broker.conf" > "$work/log" 2>&1 &
+    [ -z "$stream" ] || stream="nats://$nats"
     ;;
 *)
     echo "unknown broker: $kind" >&2
@@ -67,7 +68,7 @@ pid=$!
 sleep 4
 
 "$here/flashwear" -mqtt "127.0.0.1:$port" -device "${loop#/dev/}" -rate "$rate" \
-    -duration "$duration" -label "$kind" > "$work/result" || {
+    -duration "$duration" -label "$kind" ${stream:+-stream "$stream"} > "$work/result" || {
     cat "$work/log" >&2
     exit 1
 }

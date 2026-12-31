@@ -34,11 +34,11 @@ kernels), `losetup` and `mkfs.ext4`. Use a throw-away VM, for example
 device-mapper targets.
 
 ```sh
-# on the VM, from a checkout of thin-edge.io
-cd tests/broker-bench
+# on the VM, from a checkout of this repository
+cd tests/bench
 go build -o powercut ./cmd/powercut
-# tedge built for the VM (cargo zigbuild --release --target x86_64-unknown-linux-musl -p tedge)
-sudo ./powercut.sh tedge-broker /path/to/tedge 20 15    # 20 cuts, up to 15 s apart
+# the broker built for the VM (scripts/build-release.sh x86_64-unknown-linux-musl)
+sudo ./powercut.sh tedge-broker /path/to/tedge-broker 20 15    # 20 cuts, up to 15 s apart
 # the reference, same procedure
 sudo ./powercut.sh nats /path/to/nats-server 20 15
 ```

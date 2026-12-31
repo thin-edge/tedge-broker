@@ -7,15 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 )
 
-// Broker kinds. tedge-run-all is the tedge binary running `tedge run all`
-// with broker.enable: the broker inside the agent's process, as deployed.
+// Broker kinds.
 const (
 	KindTedgeBroker = "tedge-broker"
-	KindTedgeRunAll = "tedge-run-all"
 	KindNATS        = "nats"
 	KindMosquitto   = "mosquitto"
 )
@@ -77,15 +74,6 @@ func startBroker(kind, bin, parent string) (*broker, error) {
 			return nil, err
 		}
 		args = []string{"-c", path}
-		if kind == KindTedgeBroker {
-			// The multi-call binary picks the broker by its name
-			link := filepath.Join(dir, "tedge-broker")
-			if err := os.Symlink(b.bin, link); err != nil {
-				return nil, err
-			}
-			b.bin = link
-			args = append(args, "--config-dir", dir)
-		}
 	case KindMosquitto:
 		conf := fmt.Sprintf("listener %d 127.0.0.1\nallow_anonymous true\npersistence true\npersistence_location %s/\n",
 			b.mqttPort, store)
@@ -94,16 +82,6 @@ func startBroker(kind, bin, parent string) (*broker, error) {
 			return nil, err
 		}
 		args = []string{"-c", path}
-	case KindTedgeRunAll:
-		if err := writeTedgeToml(b, dir, store); err != nil {
-			return nil, err
-		}
-		link := filepath.Join(dir, "tedge")
-		if err := os.Symlink(b.bin, link); err != nil {
-			return nil, err
-		}
-		b.bin = link
-		args = []string{"run", "all", "--config-dir", dir}
 	default:
 		return nil, fmt.Errorf("unknown broker kind %q", kind)
 	}
@@ -125,59 +103,6 @@ func startBroker(kind, bin, parent string) (*broker, error) {
 		}
 	}
 	return b, nil
-}
-
-// writeTedgeToml configures `tedge run all` to run the broker and the agent
-// with every path and port inside dir, so it touches nothing on the host.
-func writeTedgeToml(b *broker, dir, store string) error {
-	for _, sub := range []string{"data", "logs", "tmp", "run", "agent", "device-certs"} {
-		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
-			return err
-		}
-	}
-	toml := fmt.Sprintf(`[broker]
-enable = true
-nats.bind.port = %d
-state.path = %q
-
-[mqtt]
-bind.port = %d
-client.port = %d
-bridge.built_in = true
-
-[http]
-bind.port = %d
-client.port = %d
-
-[data]
-path = %q
-
-[logs]
-path = %q
-
-[tmp]
-path = %q
-
-[run]
-path = %q
-
-[agent]
-state.path = %q
-
-[device]
-id = "bench-device"
-cert_path = %q
-key_path = %q
-
-[sudo]
-enable = false
-`, b.natsPort, store, b.mqttPort, b.mqttPort, freePort(), 0, filepath.Join(dir, "data"),
-		filepath.Join(dir, "logs"), filepath.Join(dir, "tmp"), filepath.Join(dir, "run"),
-		filepath.Join(dir, "agent"), filepath.Join(dir, "device-certs", "cert.pem"),
-		filepath.Join(dir, "device-certs", "key.pem"))
-	// http.client.port follows http.bind.port when unset
-	toml = strings.Replace(toml, "client.port = 0\n", "", 1)
-	return os.WriteFile(filepath.Join(dir, "tedge.toml"), []byte(toml), 0o644)
 }
 
 func (b *broker) pid() int { return b.cmd.Process.Pid }

@@ -2,11 +2,11 @@
 # tedge-broker on a virtual device with little memory, under more load than it
 # can queue (cmd/smallmem): it must drop what does not fit and stay responsive.
 #
-#   ./vdevice.sh <tedge-binary for armv7> [<line for the mqtt block>...]
+#   ./vdevice.sh <tedge-broker binary for armv7> [<line for the mqtt block>...]
 #
-#   ./vdevice.sh tedge
+#   ./vdevice.sh tedge-broker
 #   # How it was without limits that fit: this one is to fail
-#   ./vdevice.sh tedge "max_queued_bytes: 0" "max_total_queued_bytes: 0"
+#   ./vdevice.sh tedge-broker "max_queued_bytes: 0" "max_total_queued_bytes: 0"
 #
 # The device is emulated by QEMU: one Cortex-A7 core and as much memory as is
 # left to Linux on a board with 64 MiB, 33 MiB. The program, the data and the
@@ -129,7 +129,6 @@ cp "$bin" "$root/usr/bin/tedge-broker"
 chmod +x "$root/usr/bin/tedge-broker"
 echo "root:x:0:0:root:/:/bin/sh" > "$root/etc/passwd"
 echo "root:x:0:" > "$root/etc/group"
-printf 'user = "root"\ngroup = "root"\n' > "$root/etc/system.toml"
 {
     echo "server_name: vdevice"
     echo "listen: 127.0.0.1:14222"
@@ -153,7 +152,7 @@ ulimit -n 1024
 export NO_COLOR=1
 echo "VDEVICE $(grep MemTotal /proc/meminfo)"
 echo "VDEVICE $(grep MemAvailable /proc/meminfo)"
-tedge-broker -c /etc/broker.conf --config-dir /etc &
+tedge-broker -c /etc/broker.conf &
 while sleep 5; do
     pid=$(pidof tedge-broker)
     echo "VDEVICE at $(cut -d ' ' -f 1 /proc/uptime) s:" \

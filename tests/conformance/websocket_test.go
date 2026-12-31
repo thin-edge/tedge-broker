@@ -691,12 +691,11 @@ func TestWebsocket_MQTTCertificateOfAnotherCAIsNoLogin(t *testing.T) {
 	recv(t, ch)
 }
 
-// startTedgeTomlWebsockets starts tedge-broker as `tedge run all` does, from
-// tedge.toml in a fresh configuration directory, with the
-// broker.nats.websocket.* and broker.mqtt.websocket.* settings: wss with
-// client certificates of the test CA, and one allowed origin. It returns the
-// NATS websocket listener and the MQTT websocket listener.
-func startTedgeTomlWebsockets(t *testing.T, p *testPKI, origin string) (*wsBroker, *wsBroker) {
+// startOwnWebsockets starts tedge-broker with a websocket listener for NATS and
+// one for MQTT, which nats-server does not have: wss with client certificates of
+// the test CA, and one allowed origin. It returns the NATS websocket listener and
+// the MQTT websocket listener.
+func startOwnWebsockets(t *testing.T, p *testPKI, origin string) (*wsBroker, *wsBroker) {
 	t.Helper()
 	b, err := NewBroker(KindTedgeBroker, broker.Bin, t.TempDir())
 	if err != nil {
@@ -710,38 +709,20 @@ func startTedgeTomlWebsockets(t *testing.T, p *testPKI, origin string) (*wsBroke
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener := func(port int) string {
-		return fmt.Sprintf("bind.address = \"127.0.0.1\"\nbind.port = %d\ncert_file = %q\nkey_file = %q\nca_path = %q\nallowed_origins = [%q]\n",
-			port, p.server, p.serverKey, p.ca, origin)
+	websocket := func(port int) string {
+		return fmt.Sprintf("websocket {\n  listen: 127.0.0.1:%d\n%s  allowed_origins: [%q]\n}\n",
+			port, p.tlsBlock("  verify: true\n"), origin)
 	}
-	toml := fmt.Sprintf(`[mqtt.bind]
-address = "127.0.0.1"
-port = %d
-
-[broker]
-state.path = %q
-stream.enable = false
-
-[broker.nats.bind]
-address = "127.0.0.1"
-port = %d
-
-[broker.nats.websocket]
-%s
-[broker.mqtt.websocket]
-%s`, b.MQTTPort, filepath.Join(b.Dir, "store"), b.Port, listener(natsWS), listener(mqttWS))
-	configDir := filepath.Join(b.Dir, "tedge")
-	if err := os.MkdirAll(configDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "tedge.toml"), []byte(toml), 0o644); err != nil {
+	conf := fmt.Sprintf("listen: 127.0.0.1:%d\njetstream { store_dir: %q }\n%smqtt {\n  listen: 127.0.0.1:%d\n%s}\n",
+		b.Port, filepath.Join(b.Dir, "store"), websocket(natsWS), b.MQTTPort, websocket(mqttWS))
+	path := filepath.Join(b.Dir, "broker.conf")
+	if err := os.WriteFile(path, []byte(conf), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if b.logFile, err = os.Create(filepath.Join(b.Dir, "broker.log")); err != nil {
 		t.Fatal(err)
 	}
-	b.cmd = exec.Command(b.Bin, "--config-dir", configDir)
-	b.cmd.Env = append(os.Environ(), "TEDGE_CONFIG_DIR="+configDir)
+	b.cmd = exec.Command(b.Bin, "-c", path)
 	b.cmd.Stdout, b.cmd.Stderr = b.logFile, b.logFile
 	if err := b.cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -750,7 +731,7 @@ port = %d
 		b.Stop()
 		if t.Failed() {
 			if log, err := os.ReadFile(filepath.Join(b.Dir, "broker.log")); err == nil {
-				t.Logf("tedge.toml:\n%s\nbroker log:\n%s", toml, log)
+				t.Logf("configuration:\n%s\nbroker log:\n%s", conf, log)
 			}
 		}
 	})
@@ -763,18 +744,17 @@ port = %d
 		&wsBroker{Broker: b, WSPort: mqttWS, TLS: true, MQTTPath: "/"}
 }
 
-// The websocket listeners as configured in tedge.toml, over the wire: wss,
-// client certificates from ca_path, and allowed_origins, for NATS and MQTT
-// clients. nats-server gets the same settings in its websocket block, and
+// A websocket listener for each protocol: wss, client certificates and
+// allowed_origins, for NATS and MQTT clients. nats-server gets the same settings in its websocket block, and
 // serves MQTT on its /mqtt path.
-func TestWebsocket_TedgeTomlListeners(t *testing.T) {
+func TestWebsocket_OwnListeners(t *testing.T) {
 	requireTier(t, "websocket")
 	requireNATS(t)
 	p := certs(t)
 	const good, evil = "https://good.example", "https://evil.example"
 	var natsWS, mqttWS *wsBroker
 	if broker.Kind == KindTedgeBroker {
-		natsWS, mqttWS = startTedgeTomlWebsockets(t, p, good)
+		natsWS, mqttWS = startOwnWebsockets(t, p, good)
 	} else {
 		natsWS = startNATSWebsocket(t, p.tlsBlock("  verify: true\n")+fmt.Sprintf("allowed_origins: [%q]\n", good), "")
 		mqttWS = natsWS

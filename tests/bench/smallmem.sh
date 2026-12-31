@@ -2,13 +2,13 @@
 # tedge-broker with little memory, under more load than it can queue
 # (cmd/smallmem): it must drop what does not fit and stay responsive.
 #
-#   sudo ./smallmem.sh <tedge-binary> <memory> [<line for the mqtt block>...]
+#   sudo ./smallmem.sh <tedge-broker binary> <memory> [<line for the mqtt block>...]
 #
-#   sudo ./smallmem.sh /usr/bin/tedge 24M
+#   sudo ./smallmem.sh /usr/bin/tedge-broker 24M
 #   # A device of which Linux gets 33 MiB and the broker about 12
-#   sudo ./smallmem.sh /usr/bin/tedge 12M "max_queued_bytes: 540672" "max_total_queued_bytes: 1081344"
+#   sudo ./smallmem.sh /usr/bin/tedge-broker 12M "max_queued_bytes: 540672" "max_total_queued_bytes: 1081344"
 #   # How it was without limits that fit: this one is to fail
-#   sudo ./smallmem.sh /usr/bin/tedge 12M "max_queued_bytes: 0" "max_total_queued_bytes: 0"
+#   sudo ./smallmem.sh /usr/bin/tedge-broker 12M "max_queued_bytes: 0" "max_total_queued_bytes: 0"
 #
 # Needs Linux with cgroup v2, systemd, root, /run on a tmpfs, and the smallmem
 # binary (go build ./cmd/smallmem) in $SMALLMEM or next to this script.
@@ -44,7 +44,6 @@ trap cleanup EXIT
 
 # A copy, whose pages count for the group that reads them first
 cp "$bin" "$work/tedge-broker"
-printf 'user = "root"\ngroup = "root"\n' > "$work/system.toml"
 {
     echo "server_name: smallmem"
     echo "listen: 127.0.0.1:${NATS_PORT:-14222}"
@@ -59,7 +58,7 @@ echo 3 > /proc/sys/vm/drop_caches
 
 systemd-run --quiet --unit="$unit" --property=MemoryMax="$memory" --property=MemorySwapMax=0 \
     --property=StandardOutput="append:$work/broker.log" --property=StandardError="append:$work/broker.log" \
-    "$work/tedge-broker" -c "$work/broker.conf" --config-dir "$work"
+    "$work/tedge-broker" -c "$work/broker.conf"
 for _ in $(seq 100); do
     if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then break; fi
     sleep 0.1

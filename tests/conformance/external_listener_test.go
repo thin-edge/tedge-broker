@@ -1,8 +1,8 @@
 package conformance
 
-// The external MQTT listener for child devices, as thin-edge.io configures it
-// from tedge.toml (mqtt.external.*): written into mosquitto.conf by
-// `tedge connect` for mosquitto, read directly by tedge-broker.
+// The external MQTT listener for child devices, as thin-edge.io configures it: a
+// listener with bind_interface in mosquitto.conf, and an entry of mqtt.listeners
+// for tedge-broker.
 // nats-server has no equivalent of bind_interface, so the tier runs against
 // mosquitto and tedge-broker.
 
@@ -26,7 +26,7 @@ func init() {
 		Prefix:      "TestExternalListener_",
 		Kinds:       []string{KindMosquitto, KindTedgeBroker},
 		UsesMQTT:    true,
-		Description: "the mqtt.external.* listener: bind_interface binds to the interface's address",
+		Description: "another listener: bind_interface binds to the interface's address",
 	})
 }
 
@@ -136,33 +136,25 @@ func startWithExternalListener(t *testing.T, port int, address, iface, host stri
 		if err1 != nil || err2 != nil {
 			t.Fatal(err1, err2)
 		}
-		ifaceLine := ""
+		listener := fmt.Sprintf("port: %d, wait: true", port)
 		if address != "" {
-			ifaceLine += fmt.Sprintf("address = %q\n", address)
+			listener += fmt.Sprintf(", host: %q", address)
 		}
 		if iface != "" {
-			ifaceLine += fmt.Sprintf("interface = %q\n", iface)
+			listener += fmt.Sprintf(", interface: %q", iface)
 		}
-		toml := fmt.Sprintf(`[mqtt.bind]
-address = "127.0.0.1"
-port = %d
-
-[mqtt.external.bind]
-port = %d
-%s
-[broker.nats.bind]
-port = %d
-
-[broker.state]
-path = %q
-
-[broker.stream]
-enable = false
-`, internal, port, ifaceLine, nats, filepath.Join(dir, "state"))
-		if err := os.WriteFile(filepath.Join(dir, "tedge.toml"), []byte(toml), 0o644); err != nil {
+		conf := fmt.Sprintf(`listen: 127.0.0.1:%d
+jetstream { store_dir: %q }
+mqtt {
+  listen: 127.0.0.1:%d
+  listeners: [ { %s } ]
+}
+`, nats, filepath.Join(dir, "state"), internal, listener)
+		path := filepath.Join(dir, "broker.conf")
+		if err := os.WriteFile(path, []byte(conf), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		args = []string{"--config-dir", dir}
+		args = []string{"-c", path}
 	default:
 		t.Skipf("no external listener for broker kind %q", broker.Kind)
 	}

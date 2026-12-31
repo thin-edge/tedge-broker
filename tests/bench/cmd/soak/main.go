@@ -1,7 +1,7 @@
 // soak runs a broker under the steady load of a busy thin-edge.io gateway for
 // a long time, and fails if it loses messages or its resources keep growing.
 //
-//	soak -kind tedge-broker -bin /usr/bin/tedge -duration 60m -out results/soak
+//	soak -kind tedge-broker -bin /usr/bin/tedge-broker -duration 60m -out results/soak
 //	soak -kind mosquitto -bin /usr/sbin/mosquitto -duration 60m   # the reference (MQTT only)
 //
 // The load, all on 127.0.0.1 and free ports:
@@ -68,7 +68,7 @@ type options struct {
 func main() {
 	var o options
 	flag.StringVar(&o.kind, "kind", "tedge-broker", "tedge-broker or mosquitto")
-	flag.StringVar(&o.bin, "bin", "", "the broker binary (tedge for tedge-broker)")
+	flag.StringVar(&o.bin, "bin", "", "the broker binary")
 	flag.StringVar(&o.out, "out", "results/soak", "directory for soak.md and soak.csv")
 	flag.DurationVar(&o.duration, "duration", 30*time.Minute, "how long to run the load")
 	flag.IntVar(&o.devices, "devices", 50, "MQTT devices with persistent sessions")
@@ -140,11 +140,7 @@ func startBroker(o options, dir string) (*broker, error) {
 		if err != nil {
 			return nil, err
 		}
-		link := filepath.Join(dir, "tedge-broker")
-		if err := os.Symlink(bin, link); err != nil {
-			return nil, err
-		}
-		b.cmd = exec.Command(link, "-c", conf, "--config-dir", dir)
+		b.cmd = exec.Command(bin, "-c", conf)
 		b.heapFile = filepath.Join(dir, "heap")
 		b.cmd.Env = append(os.Environ(), "TEDGE_HEAP_STATS_FILE="+b.heapFile)
 		b.natsURL = fmt.Sprintf("nats://127.0.0.1:%d", natsPort)
