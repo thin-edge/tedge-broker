@@ -74,7 +74,9 @@ impl ConsumerState {
     /// Records that a message was handed to the consumer
     pub fn deliver(&mut self, seq: u64) {
         self.delivered = self.delivered.max(seq);
-        *self.pending.entry(seq).or_insert(0) += 1;
+        // The count may be any number if the file it was read from is damaged
+        let count = self.pending.entry(seq).or_insert(0);
+        *count = count.saturating_add(1);
     }
 
     /// Records an ack; returns `false` if the message was not pending

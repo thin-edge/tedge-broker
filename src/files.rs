@@ -64,11 +64,42 @@ pub(crate) fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
+/// The directories to sync after `dir` is created, so that it and those above it
+/// that do not exist yet are still there after a power cut: the parent of each,
+/// from the top
+fn parents_of_missing(dir: &Utf8Path) -> Vec<&Utf8Path> {
+    let missing = dir
+        .ancestors()
+        .take_while(|dir| !dir.as_str().is_empty() && !dir.exists());
+    let mut parents: Vec<&Utf8Path> = parents(dir)
+        .zip(missing)
+        .map(|(parent, _)| parent)
+        .collect();
+    parents.reverse();
+    parents
+}
+
+/// The directories above `dir`, from the bottom
+pub(crate) fn parents(dir: &Utf8Path) -> impl Iterator<Item = &Utf8Path> {
+    dir.ancestors()
+        .filter_map(Utf8Path::parent)
+        .map(|parent| match parent.as_str() {
+            "" => Utf8Path::new("."),
+            _ => parent,
+        })
+}
+
+/// Creates a directory and those above it; they are still there after a power cut
+pub(crate) fn create_dir_all(dir: &Utf8Path) -> Result<()> {
+    let parents = parents_of_missing(dir);
+    std::fs::create_dir_all(dir)?;
+    parents.into_iter().try_for_each(sync_dir)
+}
+
 /// Creates a directory and those above it, for the user of the broker only. An
 /// existing one that others can read, of an earlier version, is closed to them
 pub(crate) fn create_private_dir(dir: &Utf8Path) -> Result<()> {
-    let created = !dir.exists();
-    std::fs::create_dir_all(dir)?;
+    create_dir_all(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -79,10 +110,7 @@ pub(crate) fn create_private_dir(dir: &Utf8Path) -> Result<()> {
             let _ = std::fs::set_permissions(dir, permissions);
         }
     }
-    match dir.parent() {
-        Some(parent) if created && !parent.as_str().is_empty() => sync_dir(parent),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 /// Replaces the content of `path`: after a crash or a power cut, the file has
@@ -133,6 +161,26 @@ mod tests {
         assert!(write_atomically(&path, b"new").is_err());
         assert!(path.join("kept").exists());
         assert_eq!(dir.read_dir_utf8().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn every_directory_that_gets_a_new_one_is_synced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = Utf8Path::from_path(tmp.path()).unwrap();
+        let dir = tmp.join("a/b/c");
+        let parents = [tmp.to_owned(), tmp.join("a"), tmp.join("a/b")];
+        assert_eq!(parents_of_missing(&dir), parents);
+        create_dir_all(&dir).unwrap();
+        assert!(dir.is_dir());
+        // No writes to the disk for directories that are there
+        assert!(parents_of_missing(&dir).is_empty());
+        assert_eq!(parents_of_missing(&dir.join("d")), [&dir]);
+
+        let relative = Utf8Path::new("no-such-directory/state");
+        assert_eq!(
+            parents_of_missing(relative),
+            [".", "no-such-directory"].map(Utf8Path::new)
+        );
     }
 
     #[test]
