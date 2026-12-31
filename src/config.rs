@@ -781,6 +781,7 @@ pub(crate) fn apply_default_permissions(users: &mut [UserConfig], permissions: &
 /// it would do less than its configuration says
 const RESTRICTIONS: &[&str] = &[
     "allow_anonymous",
+    "allowed_algorithms",
     "auth_callout",
     "auth_hook",
     "authentication",
@@ -1551,6 +1552,7 @@ mod tests {
     fn refuses_restrictions_whatever_their_case() {
         for text in [
             "Auth_Callout { issuer: A }",
+            "Allowed_Algorithms: [ed25519]",
             "mqtt { Allow_Anonymous: false }",
             "JetStream { Key: s3cret }",
             "Authorization { users: [{user: a, Allowed_Connection_Types: [MQTT]}] }",

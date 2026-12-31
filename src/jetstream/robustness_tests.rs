@@ -1283,6 +1283,46 @@ fn a_stream_that_cannot_be_opened_is_not_replaced() {
     assert_eq!(t.messages("S"), 1);
 }
 
+#[test]
+fn an_update_that_failed_halfway_can_be_repeated() {
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "O", "subjects": ["o"]}));
+    stream(&mut t, json!({"name": "S", "subjects": ["s"]}));
+    // As if the disk were full once the new configuration is saved
+    let blocked = t.file("S/sources.json");
+    std::fs::create_dir(&blocked).unwrap();
+    let config = json!({"name": "S", "subjects": ["s", "t"], "sources": [{"name": "O"}]});
+    let failed = t.request("STREAM.UPDATE.S", config.clone());
+    assert!(failed["error"].is_object(), "{failed}");
+    std::fs::remove_dir(&blocked).unwrap();
+    let done = t.request("STREAM.UPDATE.S", config);
+    assert!(done["error"].is_null(), "{done}");
+    t.publish("t", None, "x");
+    assert_eq!(t.messages("S"), 1);
+}
+
+#[test]
+fn a_stream_that_would_be_refused_now_can_still_be_created_again() {
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "O", "subjects": ["o.>"]}));
+    let config =
+        |filter: &str| json!({"name": "S", "sources": [{"name": "O", "filter_subject": filter}]});
+    stream(&mut t, config("o.a"));
+    // As an earlier version stored it
+    t.crash_and(|dir| {
+        let file = dir.join("S/config.json");
+        let saved = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, saved.replace("\"o.a\"", "\"o.>.x\"")).unwrap();
+    });
+    for op in ["CREATE", "UPDATE"] {
+        let same = t.request(&format!("STREAM.{op}.S"), config("o.>.x"));
+        let filter = &same["config"]["sources"][0]["filter_subject"];
+        assert_eq!(filter, "o.>.x", "{op}: {same}");
+        let other = t.request(&format!("STREAM.{op}.S"), config("o.>.y"));
+        assert_eq!(other["error"]["err_code"], 10145, "{op}: {other}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn files_are_private_to_the_user() {

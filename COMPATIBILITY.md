@@ -10,7 +10,7 @@ What clients can expect from `tedge-broker` compared with
 |---|---|
 | NATS client protocol | as nats-server; `INFO` reports `version` **2.11.0** (`COMPATIBLE_NATS_VERSION` in `src/server.rs`), `proto` 1, `headers` true |
 | JetStream API | API level **1** (`$JS.API.INFO` reports `api.level: 1`, the level of nats-server 2.11), file storage only, single server |
-| Reference nats-server | behaviour is tested against nats-server **2.15.3**, and weekly against the latest release |
+| Reference nats-server | behaviour is tested against nats-server **2.15.4**, and weekly against the latest release |
 | MQTT | **5.0** (protocol level 5), **3.1.1** (level 4) and **3.1** (level 3), on the same listeners and sessions |
 | Reference MQTT broker | mosquitto from Ubuntu 24.04 (2.0.x) for MQTT 3.1.1 and MQTT 5 behaviour (nats-server has no MQTT 5); nats-server for the MQTT/NATS mapping |
 | Configuration | a subset of the nats-server configuration file format, see [docs/configuration.md](docs/configuration.md); the case of keys does not matter; keys that are not read are logged and ignored, except those that restrict what clients may do (such as `auth_callout`, or a misspelled key in `authorization`, `permissions` or `tls`): with one of these the broker does not start. `include` and `$VARIABLES` are refused too; `max_payload`, `max_pending` and `max_connections` take units (`64K`, `16MB`) |
@@ -39,6 +39,7 @@ until it lands, treat it as not supported.
 | Slow consumer handling | supported | a client with more than `max_pending` bytes waiting for it (by default a 64th of the RAM, 512 KiB to 16 MiB, nats-server 64 MiB; one message always fits), or 65,536 messages, is disconnected with `-ERR 'Slow Consumer'`; publishers are slowed down before that; tier `robust` |
 | `max_connections` | supported | for the clients of all listeners together; by default as many as the open file limit allows, less some for the broker's own files (nats-server: 65,536). NATS clients above it get `-ERR 'maximum connections exceeded'`; others are disconnected. A listener has at most 128 clients that have not logged in; more wait to be accepted; tier `robust` |
 | Malformed or hostile input | supported | the client gets nats-server's `-ERR` and loses only its own connection. A message to an invalid subject, such as `a..b`, is dropped, with an error for `pedantic` clients only (nats-server delivers it to `>` for others); one with a reply subject of the broker (`$JS.`, `_R_.` or `$MQTT.`) is refused; tier `robust`, and the fuzz targets below |
+| Reloading the configuration (`SIGHUP`, `nats-server --signal reload`) | not supported | logged; restart the broker instead |
 | Lame duck mode, `connect_urls` | not supported | single server; clients reconnect after a restart |
 | Monitoring endpoints (`/varz`, `/connz`, ...) | not supported | |
 | `$SYS` system account events | not supported | |
@@ -52,6 +53,7 @@ until it lands, treat it as not supported.
 | Client certificates (`verify`) | supported | tier `secure` |
 | Users from client certificates (`verify_and_map`) | supported | e-mail and DNS SANs, then the subject |
 | Users with plain text passwords, a single `token` | supported | tier `secure` |
+| OCSP | not supported | `ocsp` is logged and ignored, `ocsp_peer` refused at start |
 | `no_auth_user` | supported | |
 | Publish/subscribe permissions (allow/deny) | supported | a published subject is matched literally, also one with a `*` or `>` token; NATS: `-ERR 'Permissions Violation ...'`; MQTT: SUBACK 0x80, denied publishes dropped as mosquitto does |
 | bcrypt-hashed passwords and tokens | supported | `$2a$`, `$2b$`, `$2x$`, `$2y$`, as `nats server passwd` and `htpasswd -B` write them; NATS and MQTT; tier `auth` |
@@ -63,7 +65,7 @@ until it lands, treat it as not supported.
 | NKEY users | supported | ed25519 signature of the INFO nonce; tier `auth` |
 | Accounts (`accounts`, `system_account`) | partial | subject isolation, stream and service exports and imports (`prefix`, `to`, `accounts`, `response_type`, `response_threshold`), `no_auth_user` in an account; tier `accounts`. Missing: activation tokens, `$N` subject mapping references, `share`, service latency tracking, account limits, `$SYS` services |
 | JetStream per account | partial | JetStream serves at most one account: `$G` without accounts, otherwise the account with `jetstream: enabled` (several such accounts are refused at start). Other accounts get error 10039, or reach it through a service import of `$JS.API.>`; streams store imported subjects. MQTT clients use that account; users of other accounts are refused on MQTT; tier `accounts` |
-| Operator mode (JWTs) | partial | operator, account and user JWTs, operator and account signing keys (also scoped, and `strict_signing_key_usage`), revocations, bearer tokens (also as the MQTT password), expiry (also of connections that are open, and of accounts), exports and imports and JetStream from account JWTs; `resolver: MEMORY` with `resolver_preload`, or `resolver { dir }` read at start; tier `jwt`. Missing: account updates through `$SYS` (`nats push`; restart to apply), activation tokens, account and user limits, ML-DSA keys. Users can not log in if their JWT, or the template of their scoped signing key, restricts `src`, `times` or connection types, sets `proxy_required`, or has permissions with a queue group or a template function (`{{name()}}`), or if the account has an auth callout and they are not among its `auth_users`. Exports with an `account_token_position` are refused at start |
+| Operator mode (JWTs) | partial | operator, account and user JWTs, operator and account signing keys (also scoped, and `strict_signing_key_usage`), revocations, bearer tokens (also as the MQTT password), expiry (also of connections that are open, of accounts, and of operators), exports and imports and JetStream from account JWTs; `resolver: MEMORY` with `resolver_preload`, or `resolver { dir }` read at start; tier `jwt`. The `CONNECT` of a client may be longer than the usual 4 KiB, for JWTs with many permissions: up to a 2048th of the RAM, at most 64 KiB (nats-server: always 64 KiB). Missing: account updates through `$SYS` (`nats push`; restart to apply), activation tokens, account and user limits, ML-DSA keys. With `allowed_algorithms` the broker does not start. Users can not log in if their JWT, or the template of their scoped signing key, restricts `src`, `times` or connection types, sets `proxy_required`, or has permissions with a queue group or a template function (`{{name()}}`), or if the account has an auth callout and they are not among its `auth_users`. Exports with an `account_token_position` are refused at start |
 | Auth callout | not supported | |
 
 ## JetStream
@@ -96,7 +98,7 @@ until it lands, treat it as not supported.
 | Replay policy `instant` | supported | `original` (replay at the original pace) is refused with error 10012 |
 | `backoff`, negative acks with a delay | supported | tier `js-parity` |
 | Filter subjects (one or several), `headers_only`, idle heartbeats | supported | |
-| Pull request limits: `max_waiting`, `max_batch`, `max_expires`, `max_bytes` | supported | 409 and 408 statuses as nats-server sends them; tier `js-advanced` |
+| Pull request limits: `max_waiting`, `max_batch`, `max_expires`, `max_bytes` | supported | 409 and 408 statuses as nats-server sends them, except that `409 Batch Completed`, for a request with `max_bytes` left, is not sent; tier `js-advanced` |
 | Flow control for push consumers | supported | asks for an answer after about 1 MiB, stops at 2 MiB until answered |
 | Pausing consumers (`pause_until`, `CONSUMER.PAUSE`) | supported | |
 | `rate_limit_bps`, priority groups, ack policy `flow_control` | not supported | refused with error 10012 |
@@ -192,7 +194,7 @@ client that sends more QoS 2 messages at once than its Receive Maximum.
   against the reference first. See its README to run it locally.
 - **Every change.** The `conformance` workflow
   (`.github/workflows/conformance.yml`) runs on pull requests and on `main`: nats-server
-  2.15.3 (pinned, checksum verified) for every tier, mosquitto for the MQTT
+  2.15.4 (pinned, checksum verified) for every tier, mosquitto for the MQTT
   tiers, and tedge-broker for every tier. Any failure fails the run.
 - **Upstream drift.** Weekly, and on manual runs, the same matrix runs against
   the latest nats-server release with nats.go and Paho updated to their latest

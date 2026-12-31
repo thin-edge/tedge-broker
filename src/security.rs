@@ -474,7 +474,7 @@ impl Authenticator {
     }
 
     /// Users authenticate with JWTs
-    fn operator_mode(&self) -> bool {
+    pub fn operator_mode(&self) -> bool {
         self.accounts.operator().is_some() && self.scope != Scope::MqttOwn
     }
 

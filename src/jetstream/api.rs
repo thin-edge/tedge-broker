@@ -303,6 +303,11 @@ impl SubjectMapping {
 }
 
 impl StreamConfig {
+    /// Whether clients see the same configuration
+    pub fn is_same(&self, other: &StreamConfig) -> bool {
+        serde_json::to_value(self).ok() == serde_json::to_value(other).ok()
+    }
+
     /// Fills in what nats-server fills in when a field is left out
     pub fn normalize(&mut self) {
         if self.subjects.is_empty() && self.mirror.is_none() && self.sources.is_empty() {
@@ -406,7 +411,7 @@ impl StreamConfig {
             }
         }
         for source in self.mirror.iter().chain(&self.sources) {
-            source.validate()?;
+            source.validate(self.mirror.is_some())?;
             if source.name == self.name {
                 return Err(ApiError::detected_cycle());
             }
@@ -564,7 +569,7 @@ impl StreamConfig {
 }
 
 impl SourceConfig {
-    fn validate(&self) -> Result<(), ApiError> {
+    fn validate(&self, mirror: bool) -> Result<(), ApiError> {
         if self.extra.get("external").is_some_and(is_set) {
             return Err(ApiError::new(
                 400,
@@ -591,8 +596,36 @@ impl SourceConfig {
                 )));
             }
         }
+        self.validate_filters(mirror)?;
         self.mappings().map(|_| ())
     }
+
+    /// Refuses filters that are not valid subjects, with the errors of nats-server
+    fn validate_filters(&self, mirror: bool) -> Result<(), ApiError> {
+        let valid = |filter: &str| {
+            filter.is_empty() || crate::protocol::is_valid_subscribe_subject(filter.as_bytes())
+        };
+        if let Some(filter) = self.filter_subject.as_deref().filter(|f| !valid(f)) {
+            return Err(match mirror {
+                true => ApiError::new(
+                    500,
+                    10049,
+                    format!("subject filter '{filter}' for the mirror invalid subject"),
+                ),
+                false => invalid_source_filter("source", 10145, filter),
+            });
+        }
+        match self.subject_transforms.iter().find(|t| !valid(&t.src)) {
+            Some(t) if mirror => Err(invalid_source_filter("mirror", 10151, &t.src)),
+            Some(t) => Err(invalid_source_filter("source", 10145, &t.src)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn invalid_source_filter(what: &str, code: u32, filter: &str) -> ApiError {
+    let description = format!("{what} transform source: invalid subject {filter}");
+    ApiError::new(400, code, description)
 }
 
 /// A JSON value that turns a setting on: anything but null, false, zero or empty

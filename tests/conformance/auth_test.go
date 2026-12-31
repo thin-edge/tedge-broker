@@ -136,6 +136,59 @@ authorization {
 	}
 }
 
+// `*` in a rule stands for one token: `cmd.>` reaches further, so a rule for
+// `cmd.*` neither allows it nor denies it as a whole.
+func TestAuth_WildcardsInSubscribeRules(t *testing.T) {
+	requireTier(t, "auth")
+	b := startBroker(t, `
+authorization {
+  users = [
+    {user: allowed, password: a, permissions: {subscribe: {allow: ["cmd.*", "dev.*.state"]}}}
+    {user: denied, password: a, permissions: {subscribe: {deny: ["cmd.*"]}}}
+    {user: b, password: b}
+  ]
+}
+`, "")
+	nc := mustNATS(t, b, nats.UserInfo("allowed", "a"))
+	for _, subject := range []string{"cmd.>", "cmd.*.>", "dev.>", "dev.*.*"} {
+		expectSubscribeViolation(t, nc, subject)
+	}
+	errs := make(chan error, 8)
+	nc.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { errs <- err })
+	within, _ := nc.SubscribeSync("cmd.*")
+	nc.Flush()
+
+	denied := mustNATS(t, b, nats.UserInfo("denied", "a"), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { errs <- err }))
+	wider, _ := denied.SubscribeSync("cmd.>")
+	denied.Flush()
+
+	other := mustNATS(t, b, nats.UserInfo("b", "b"))
+	for _, subject := range []string{"cmd.a", "cmd.a.b"} {
+		if err := other.Publish(subject, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other.Flush()
+	for _, tc := range []struct {
+		sub  *nats.Subscription
+		want string
+	}{{within, "cmd.a"}, {wider, "cmd.a.b"}} {
+		m, err := tc.sub.NextMsg(3 * time.Second)
+		if err != nil {
+			t.Fatalf("subscription to %s: %v", tc.sub.Subject, err)
+		}
+		if m.Subject != tc.want {
+			t.Errorf("subscription to %s got %s, want %s", tc.sub.Subject, m.Subject, tc.want)
+		}
+		expectNone(t, tc.sub, 300*time.Millisecond)
+	}
+	select {
+	case err := <-errs:
+		t.Errorf("a subscription that is allowed: %v", err)
+	default:
+	}
+}
+
 func newUserKey(t *testing.T) (nkeys.KeyPair, string) {
 	t.Helper()
 	kp, err := nkeys.CreateUser()
