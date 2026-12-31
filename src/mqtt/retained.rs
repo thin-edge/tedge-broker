@@ -430,4 +430,28 @@ mod tests {
         let store = RetainedStore::open(&disk, Some(&recent), false).unwrap();
         assert_eq!(contents(&store), vec![("twin".into(), "1".into(), 1)]);
     }
+
+    /// The segment on disk is full, and no other one can be started
+    #[tokio::test]
+    async fn a_value_stays_on_disk_while_the_next_one_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Utf8Path::from_path(dir.path()).unwrap();
+        let mut store = RetainedStore::open(path, None, true).unwrap();
+        store.set("twin".into(), "1".into(), 1, None);
+        let large = Bytes::from(vec![b'x'; 1024 * 1024]);
+        store.set("large".into(), large, 1, None);
+        let log = store.log().unwrap().clone();
+        assert!(log.clone().commit().await);
+        let next = path.join(format!("{:020}.seg", 3));
+        std::fs::create_dir(&next).unwrap();
+        store.set("twin".into(), "2".into(), 1, None);
+        assert_eq!(log.refused(), 1);
+        // What could be written is
+        log.commit().await;
+        std::fs::remove_dir(&next).unwrap();
+        std::mem::forget(store); // A crash
+        let store = RetainedStore::open(path, None, true).unwrap();
+        let twin = store.messages.get(&Bytes::from("twin")).unwrap();
+        assert_eq!(&twin.payload[..], b"1");
+    }
 }

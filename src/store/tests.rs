@@ -1516,3 +1516,459 @@ fn live(store: &mut StreamStore) -> Vec<u64> {
     }
     seqs
 }
+
+#[test]
+fn limits_can_be_changed_right_after_a_start() {
+    let t = TestStore::new();
+    let limit = |max| StoreConfig {
+        max_msgs: Some(max),
+        ..small_segments()
+    };
+    let mut store = t.open(limit(20));
+    for i in 1..=20 {
+        append(&mut store, "s", &i.to_string());
+    }
+    drop(store);
+    // The limits remove some at the start, before anything is written
+    let mut store = t.open(limit(18));
+    store.reconfigure(limit(20)).unwrap();
+    let mark = store.sync_mark();
+    store.sync().unwrap();
+    assert!(store.is_synced(mark));
+    std::mem::forget(store); // A crash
+    assert_eq!(t.open(limit(20)).state().first_seq, 3);
+}
+
+/// Directories in the place of the files that a store would create next, as a
+/// stand-in for a disk without room for any
+struct NoNewFiles(Vec<Utf8PathBuf>);
+
+impl NoNewFiles {
+    fn of(store: &StreamStore) -> Self {
+        // Also after one more message, which may still fit into the last segment
+        let segment = |ahead| format!("{:020}{SEGMENT_SUFFIX}", store.last_seq + ahead);
+        let names = [segment(1), segment(2), format!(".{HEAD_FILE}.tmp")];
+        let paths = names.map(|name| store.dir.join(name));
+        for path in &paths {
+            std::fs::create_dir(path).unwrap();
+        }
+        NoNewFiles(paths.into())
+    }
+}
+
+impl Drop for NoNewFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            std::fs::remove_dir(path).unwrap();
+        }
+    }
+}
+
+impl StreamStore {
+    /// No file can be created until what this returns is dropped
+    pub(crate) fn refuse_new_files(&mut self) -> impl Sized {
+        NoNewFiles::of(self)
+    }
+
+    /// No delete can be written until what this returns is dropped: neither can
+    /// the active segment be opened for that nor a file be created, as with too
+    /// many open files. What is stored can still be read.
+    pub(crate) fn refuse_deletes(&mut self) -> impl Sized {
+        struct Away(Utf8PathBuf, Utf8PathBuf);
+        impl Drop for Away {
+            fn drop(&mut self) {
+                std::fs::rename(&self.1, &self.0).unwrap();
+            }
+        }
+        self.sync().unwrap();
+        self.writer = None;
+        let path = self.segments.last().unwrap().path.clone();
+        let away = Utf8PathBuf::from(format!("{path}.away"));
+        std::fs::rename(&path, &away).unwrap();
+        (Away(path, away), NoNewFiles::of(self))
+    }
+}
+
+fn stored_seqs(store: &StreamStore) -> Vec<u64> {
+    let next = |seq: &u64| store.next_seq_from(seq + 1);
+    std::iter::successors(store.next_seq_from(0), next).collect()
+}
+
+/// Appends until the next message needs a new segment
+fn fill_segment(store: &mut StreamStore) {
+    while store.segments.last().unwrap().len < store.config.segment_size {
+        append(store, "s", "to fill it");
+    }
+    store.flush().unwrap();
+}
+
+#[test]
+fn deletes_make_room_although_no_file_can_be_created() {
+    // With more removed by the limits than are written down one by one, too
+    for limited in [0, MAX_LIMITED as u64 + 50] {
+        let t = TestStore::new();
+        let config = StoreConfig {
+            segment_size: 8 * 1024,
+            max_msgs: (limited > 0).then_some(2_000),
+            ..never_sync()
+        };
+        let mut store = t.open(config.clone());
+        for i in 1..=2_000 + limited {
+            append(&mut store, "s", &i.to_string());
+        }
+        fill_segment(&mut store);
+        assert_eq!(
+            store.limited.iter_from(0).count() > MAX_LIMITED,
+            limited > 0
+        );
+        let full = NoNewFiles::of(&store);
+        assert!(store.append(b"s", None, b"x", now_nanos()).is_err());
+        let files = t.segment_files().len();
+        assert!(files > 3, "{files}");
+        let StreamState {
+            first_seq,
+            last_seq,
+            ..
+        } = store.state();
+        for seq in first_seq..=last_seq - 2 {
+            assert!(store.delete_unneeded(seq).unwrap());
+        }
+        // The files are gone although nothing was synced, and one is left
+        assert_eq!(t.segment_files().len(), 1 + 2, "with the stand-ins");
+        store.flush().unwrap();
+        drop(full);
+        std::mem::forget(store); // A crash
+        let mut store = t.open(config);
+        assert_eq!(stored_seqs(&store), [last_seq - 1, last_seq]);
+        assert_eq!(append(&mut store, "s", "again"), last_seq + 1);
+        assert_eq!(t.segment_files().len(), 2);
+    }
+}
+
+#[test]
+fn a_segment_that_cannot_be_started_is_tried_again_after_a_sync() {
+    let t = TestStore::new();
+    let mut store = t.open(small_segments());
+    append(&mut store, "s", "a");
+    append(&mut store, "s", "b");
+    fill_segment(&mut store);
+    let full = NoNewFiles::of(&store);
+    assert!(store.delete_unneeded(1).unwrap());
+    drop(full);
+    // Failing can take long, so not with each of many deletes
+    assert!(store.delete_unneeded(2).unwrap());
+    assert_eq!(t.segment_files().len(), 1);
+    store.sync().unwrap();
+    assert!(store.delete_unneeded(3).unwrap());
+    assert_eq!(t.segment_files().len(), 2);
+}
+
+#[test]
+fn a_segment_that_cannot_be_started_is_tried_again_once_a_file_was_removed() {
+    let t = TestStore::new();
+    let mut store = t.open(small_segments());
+    for _ in 0..3 {
+        append(&mut store, "s", "a");
+        fill_segment(&mut store);
+    }
+    let second = store.segments[1].first_seq;
+    let full = NoNewFiles::of(&store);
+    assert!(store.delete_unneeded(1).unwrap());
+    drop(full);
+    for seq in 2..second {
+        assert!(store.delete_unneeded(seq).unwrap());
+    }
+    assert_eq!(t.segment_files().len(), 2);
+    assert!(store.delete_unneeded(second).unwrap());
+    assert_eq!(t.segment_files().len(), 3);
+}
+
+#[test]
+fn a_replaced_message_stays_while_the_new_one_cannot_be_written() {
+    // The new one fills the segment, or the limits removed more than are written
+    // down one by one
+    for limited in [false, true] {
+        let t = TestStore::new();
+        let mut config = StoreConfig {
+            segment_size: 8 * 1024,
+            ..never_sync()
+        };
+        let mut store = t.open(config.clone());
+        for _ in 0..2_000 {
+            append(&mut store, "s", "a");
+        }
+        fill_segment(&mut store);
+        append(&mut store, "s", "a");
+        // Only one is left in the oldest segment, once the new one is there
+        let old = store.segments[0].next_seq - 1;
+        assert!(old > MAX_LIMITED as u64 + 1, "{old}");
+        if limited {
+            config.max_msgs = Some(store.state().msgs + 2 - old);
+            store.reconfigure(config.clone()).unwrap();
+        } else {
+            for seq in 1..old {
+                assert!(store.delete(seq).unwrap());
+            }
+        }
+        store.sync().unwrap();
+        fail_writes(&mut store, 0);
+        let new = "new".repeat(if limited { 1 } else { 3_000 });
+        append(&mut store, "s", &new);
+        assert_eq!(store.state().first_seq, old);
+        let full = NoNewFiles::of(&store);
+        assert!(store.delete(old).is_err());
+        assert!(store.flush().is_err());
+        drop(full);
+        std::mem::forget(store); // A crash
+        assert!(t.open(config).contains(old), "{limited}");
+    }
+}
+
+#[test]
+fn limits_can_be_changed_although_no_file_can_be_created() {
+    let t = TestStore::new();
+    let limit = |max| StoreConfig {
+        max_msgs: Some(max),
+        ..never_sync()
+    };
+    let mut store = t.open(limit(10));
+    for _ in 0..MAX_LIMITED + 100 {
+        append(&mut store, "s", "a");
+    }
+    let left = stored_seqs(&store);
+    let full = NoNewFiles::of(&store);
+    store.reconfigure(limit(10_000)).unwrap();
+    store.flush().unwrap();
+    drop(full);
+    std::mem::forget(store); // A crash
+    assert_eq!(stored_seqs(&t.open(limit(10_000))), left);
+}
+
+/// The start of the stream is not written to a file while the messages there
+/// cannot be written: a crash takes these, and what is stored next would get
+/// sequences that the segment does not have
+#[test]
+fn the_stream_does_not_start_after_what_is_written() {
+    let t = TestStore::new();
+    let config = |max| StoreConfig {
+        segment_size: 16 * 1024,
+        max_msgs: Some(max),
+        ..never_sync()
+    };
+    let mut store = t.open(config(10));
+    for _ in 0..MAX_LIMITED + 100 {
+        append(&mut store, "s", "a");
+    }
+    store.sync().unwrap();
+    let written = store.state().last_seq;
+    fail_writes(&mut store, 0);
+    while store.segments.last().unwrap().len < store.config.segment_size {
+        append(&mut store, "s", "a");
+    }
+    assert!(store.state().first_seq > written + 1);
+    let last = store.state().last_seq;
+    assert!(store.delete_unneeded(last).unwrap());
+    std::mem::forget(store); // A crash
+    let mut store = t.open(config(10));
+    let next = append(&mut store, "s", "again");
+    assert_eq!(next, written + 1);
+    assert!(store.get(next).unwrap().is_some());
+}
+
+#[test]
+fn delete_records_that_cannot_be_written_do_not_fill_the_memory() {
+    let t = TestStore::new();
+    let config = StoreConfig {
+        segment_size: 32 * 1024,
+        ..never_sync()
+    };
+    let mut store = t.open(config.clone());
+    let messages = 20_000;
+    for _ in 0..messages {
+        append(&mut store, "s", "a");
+    }
+    store.sync().unwrap();
+    let files = t.segment_files().len();
+    fail_writes(&mut store, 0);
+    // The oldest message stays, and with it all files
+    let mut seqs = 2..=messages;
+    let refused = seqs
+        .find(|seq| store.delete_unneeded(*seq).is_err())
+        .unwrap();
+    assert!(store.wbuf.len() < 2 * WRITE_BUFFER);
+    assert!(store.contains(refused));
+    assert_eq!(t.segment_files().len(), files);
+    // Once it goes, so do the files, although nothing can be written yet
+    assert!(store.delete_unneeded(1).unwrap());
+    assert!(t.segment_files().len() < files);
+    assert_eq!(store.state().first_seq, refused);
+    assert!(store.delete_unneeded(refused).unwrap());
+    space_returns(&mut store);
+    assert!(store.delete_unneeded(refused + 2).unwrap());
+    store.flush().unwrap();
+    assert_eq!(store.wbuf_deletes, 0);
+    let left = stored_seqs(&store);
+    std::mem::forget(store); // A crash
+    assert_eq!(stored_seqs(&t.open(config)), left);
+}
+
+/// There is no limit for those that do not make room, such as those of the MQTT
+/// logs: a refused one would be kept in memory by its owner instead
+#[test]
+fn a_segment_of_delete_records_takes_any_number_of_them() {
+    let t = TestStore::new();
+    let mut store = t.open(small_segments());
+    let messages = 10_000;
+    for _ in 0..messages {
+        append(&mut store, "s", "a");
+    }
+    fill_segment(&mut store);
+    assert!(store.delete(2).unwrap());
+    fail_writes(&mut store, 0);
+    for seq in 3..=messages {
+        assert!(store.delete(seq).unwrap(), "{seq}");
+    }
+    assert!(store.wbuf.len() > WRITE_BUFFER);
+}
+
+#[test]
+fn a_crash_while_deletes_go_to_a_full_segment_loses_nothing_else() {
+    let t = TestStore::new();
+    let mut store = t.open(small_segments());
+    for i in 1..=10 {
+        append(&mut store, "s", &i.to_string());
+    }
+    fill_segment(&mut store);
+    let all = stored_seqs(&store);
+    let segment = store.segments.last().unwrap();
+    let (path, before) = (segment.path.clone(), segment.len);
+    let full = NoNewFiles::of(&store);
+    let deleted: Vec<u64> = all.iter().copied().filter(|seq| seq % 3 == 0).collect();
+    for seq in &deleted {
+        assert!(store.delete_unneeded(*seq).unwrap());
+    }
+    store.flush().unwrap();
+    drop(full);
+    let next = t
+        .path
+        .join(format!("{:020}{SEGMENT_SUFFIX}", all.len() + 1));
+    std::mem::forget(store); // A crash
+    let written = std::fs::read(&path).unwrap();
+    let mut seen = 0;
+    // The write was cut short anywhere, and the next segment may be there
+    // without anything in it
+    for len in before as usize..=written.len() {
+        for started in [false, true] {
+            std::fs::write(&path, &written[..len]).unwrap();
+            if started {
+                std::fs::write(&next, "").unwrap();
+            }
+            let mut store = t.open(small_segments());
+            let left = stored_seqs(&store);
+            let gone = all.len() - left.len();
+            let expected = all.iter().filter(|s| !deleted[..gone].contains(s));
+            assert!(expected.eq(&left), "{len}: {left:?}");
+            assert_eq!(store.state().last_seq, all.len() as u64);
+            seen = seen.max(gone);
+            // It goes on from there
+            assert_eq!(append(&mut store, "s", "again"), all.len() as u64 + 1);
+            assert!(store.delete_unneeded(1).unwrap());
+            store.flush().unwrap();
+            std::mem::forget(store);
+            let mut store = t.open(small_segments());
+            assert_eq!(store.state().msgs, left.len() as u64);
+            assert_eq!(store.get(1).unwrap(), None);
+            drop(store);
+            std::fs::remove_file(&next).unwrap();
+        }
+    }
+    assert_eq!(seen, deleted.len());
+}
+
+/// Appends, deletes, limits, changes of them and crashes at random, while files
+/// can be created and while not: a crash changes nothing of what is stored
+#[test]
+fn a_crash_changes_nothing_whether_or_not_files_can_be_created() {
+    let seeds = std::env::var("STORE_TEST_SEEDS").unwrap_or("0..5".into());
+    let (from, to) = seeds.split_once("..").unwrap();
+    let mut blocked = 0;
+    for seed in from.parse().unwrap()..to.parse().unwrap() {
+        let mut rng = fastrand::Rng::with_seed(seed);
+        let t = TestStore::new();
+        let mut config = StoreConfig {
+            segment_size: 8 * 1024,
+            max_msgs: Some(1_000),
+            ..never_sync()
+        };
+        let mut store = t.open(config.clone());
+        for step in 0..30 {
+            for i in 0..rng.usize(1..400) {
+                append(&mut store, "s", &format!("{step}-{i}"));
+            }
+            if rng.bool() {
+                fill_segment(&mut store);
+            }
+            store.flush().unwrap();
+            let full = rng.bool().then(|| NoNewFiles::of(&store));
+            blocked += usize::from(full.is_some());
+            // Nor, sometimes, can the segment that is there grow
+            let no_room = full.is_some() && rng.bool();
+            if no_room {
+                fail_writes(&mut store, 0);
+            }
+            // All in a row, but not the oldest: this empties segments
+            let from = store.state().first_seq + 1;
+            for seq in from..from + rng.u64(0..600) {
+                let stored = store.contains(seq);
+                assert_eq!(store.delete_unneeded(seq).unwrap(), stored, "seed {seed}");
+            }
+            for _ in 0..rng.usize(0..300) {
+                let state = store.state();
+                if state.msgs == 0 {
+                    break;
+                }
+                let oldest = state.first_seq;
+                let seq = match rng.bool() {
+                    true => oldest,
+                    false => rng.u64(oldest..=state.last_seq),
+                };
+                let stored = store.contains(seq);
+                assert_eq!(store.delete_unneeded(seq).unwrap(), stored, "seed {seed}");
+                assert!(!store.contains(seq));
+            }
+            if rng.u8(0..4) == 0 {
+                config.max_msgs = Some(rng.u64(300..1_500));
+                store.reconfigure(config.clone()).unwrap();
+            }
+            if no_room {
+                let _ = store.flush();
+                space_returns(&mut store);
+            }
+            store.flush().unwrap();
+            if rng.bool() {
+                store.sync().unwrap();
+            }
+            drop(full);
+            if rng.bool() {
+                let (state, left) = (store.state(), payloads(&mut store));
+                std::mem::forget(store); // A crash
+                store = t.open(config.clone());
+                assert_eq!(payloads(&mut store), left, "seed {seed}, step {step}");
+                assert_eq!(store.state(), state, "seed {seed}, step {step}");
+            }
+        }
+    }
+    assert!(blocked > 0);
+}
+
+#[test]
+fn a_purge_forgets_the_delete_records_in_memory() {
+    let t = TestStore::new();
+    let mut store = t.open(small_segments());
+    append(&mut store, "s", "a");
+    append(&mut store, "s", "b");
+    store.delete(1).unwrap();
+    assert!(store.wbuf_deletes > 0);
+    store.purge().unwrap();
+    assert_eq!(store.wbuf_deletes, 0);
+}
