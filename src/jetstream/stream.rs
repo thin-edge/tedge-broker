@@ -92,6 +92,7 @@ pub(super) struct StreamErrors {
     expire: ErrorLog,
     remove: ErrorLog,
     read: ErrorLog,
+    pub delete: ErrorLog,
     pub save: ErrorLog,
 }
 
@@ -549,6 +550,7 @@ impl Stream {
         let consumer_dir = dir.join("consumers");
         let releases = saved.config.is_work_queue() || saved.config.is_interest();
         let mut all_restored = true;
+        let mut all_saved = Ok(());
         if let Ok(entries) = consumer_dir.read_dir_utf8() {
             for entry in entries.flatten() {
                 if entry.path().extension() != Some("json") {
@@ -561,8 +563,16 @@ impl Stream {
                         if !consumer.config.is_durable() {
                             // Of a clean shutdown: not to come back after a crash
                             let _ = std::fs::remove_file(entry.path());
-                        } else if consumer.is_unsaved() {
-                            consumer.save(&consumer_dir)?;
+                        } else if consumer.is_ahead_on_disk() {
+                            // A full disk must not keep the stream from opening:
+                            // its messages could not be acknowledged, which is
+                            // what makes room. Until this is saved, the stream
+                            // takes no messages.
+                            if let Err(e) = consumer.save(&consumer_dir) {
+                                // The periodic work tries again
+                                consumer.set_aside(0)?;
+                                all_saved = Err(e);
+                            }
                         }
                         consumer.track_releases(releases, saved.config.is_interest());
                         consumers.insert(consumer.name.clone(), consumer);
@@ -574,6 +584,11 @@ impl Stream {
                 }
             }
         }
+
+        let mut errors = StreamErrors::default();
+        log_change(&mut errors.save, &all_saved, || {
+            format!("Saving the consumers of {dir}, which takes no messages before,")
+        });
 
         let stream = Stream {
             json_name: json_string(&saved.config.name),
@@ -592,7 +607,7 @@ impl Stream {
             sources_dirty: false,
             sources_unsynced: None,
             unremoved: SeqSet::default(),
-            errors: StreamErrors::default(),
+            errors,
         };
         let mut stream = stream.with_sources(saved_sources)?;
         // Not written again for nothing: that takes two syncs of the disk per
@@ -823,6 +838,13 @@ impl Stream {
                 10109,
                 "invalid operation on sealed stream",
             ));
+        }
+        let mut consumers = self.consumers.values();
+        if let Some(consumer) = consumers.find(|c| c.is_ahead_on_disk()) {
+            return Err(ApiError::store_failed(format!(
+                "no new messages until the state of consumer {} can be saved",
+                consumer.name
+            )));
         }
         let state = self.store.state();
         let size = (subject.len() + headers.map_or(0, <[u8]>::len) + payload.len()) as u64;
@@ -1247,18 +1269,27 @@ impl Stream {
     /// with `sync`, syncs the store if they wait for that
     fn save_consumers(&mut self, sync: bool) -> Result<(), ApiError> {
         let dir = self.consumer_dir();
+        let mut saved = Ok(());
         for consumer in self.consumers.values_mut() {
             let Some(mark) = consumer.waits_for() else {
                 continue;
             };
+            // Once one fails, the others most likely do too. Those that the stream
+            // waits for are tried all the same.
+            if saved.is_err() && !consumer.is_ahead_on_disk() {
+                continue;
+            }
             if sync && !self.store.is_synced(mark) {
-                self.store.sync()?;
+                if let Err(e) = self.store.sync() {
+                    saved = saved.and(Err(e.into()));
+                    continue;
+                }
             }
             if self.store.is_synced(mark) {
-                consumer.save_set_aside(&dir)?;
+                saved = saved.and(consumer.save_set_aside(&dir));
             }
         }
-        Ok(())
+        saved
     }
 
     /// Whether consumers finishing with a message can remove it
@@ -1325,12 +1356,21 @@ impl Stream {
             return Ok(false);
         };
         consumer.on_delete(router);
-        let path = saved_path(&self.consumer_dir(), name);
-        if let Err(e) = std::fs::remove_file(&path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(ApiError::internal(e));
+        let dir = self.consumer_dir();
+        let mut removed = match std::fs::remove_file(saved_path(&dir, name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+        if consumer.is_ahead_on_disk() {
+            // If the file came back, at a restart or in a power cut, the consumer
+            // would take new messages for those that it has delivered: the stream
+            // takes none before it is gone for good.
+            removed = removed.and_then(|()| crate::files::sync_dir(&dir));
+            if removed.is_err() {
+                self.consumers.insert(name.to_string(), consumer);
             }
         }
+        removed.map_err(ApiError::internal)?;
         self.drop_uninteresting();
         Ok(true)
     }
@@ -1530,10 +1570,23 @@ impl Stream {
             .filter(|c| c.is_abandoned())
             .map(|c| c.name.clone())
             .collect();
-        for name in abandoned {
-            if let Err(e) = self.delete_consumer(&name, router) {
-                error!("Consumer {}/{name}: {}", self.name, e.description);
+        if !abandoned.is_empty() {
+            let mut deleted = Ok(());
+            for name in abandoned {
+                let Err(e) = self.delete_consumer(&name, router) else {
+                    continue;
+                };
+                let e = format!("Consumer {}/{name}: {}", self.name, e.description);
+                if self.consumers.contains_key(&name) {
+                    // Tried again with each tick
+                    deleted = Err(ApiError::internal(e));
+                } else {
+                    error!("{e}");
+                }
             }
+            log_change(&mut self.errors.delete, &deleted, || {
+                format!("Deleting inactive consumers of stream {}", self.name)
+            });
         }
         let removed = self.apply_retention().and(self.remove_unremoved());
         log_change(&mut self.errors.remove, &removed, || {

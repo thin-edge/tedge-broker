@@ -108,6 +108,9 @@ after it have to be on disk first, and there may be no room for them until that
 message goes too. A message that a newer one may replace stays until there is
 room, so that a crash does not take both. That is also so for a purge that keeps
 some, and for all records of the two MQTT logs.
+A stream also opens on a full disk. If it lost its last messages in a power cut,
+it takes new ones only once its consumers are saved: they may have delivered what
+was lost, and would take the new messages, with the same sequences, for those.
 `examples/store_tool.rs` drives the store on its own for
 crash testing and benchmarks:
 

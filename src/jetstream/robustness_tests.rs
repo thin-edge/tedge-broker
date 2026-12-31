@@ -714,6 +714,282 @@ fn a_consumer_delivers_messages_that_reuse_sequences_lost_in_a_power_cut() {
     assert_eq!(payloads(&t.fetch("S", "c", 100)), vec!["new2", "new3"]);
 }
 
+/// A directory in the place of the temporary file: the consumer cannot be saved, as
+/// on a full disk
+fn refuse_to_save(dir: &Utf8Path, stream: &str, consumer: &str) -> Utf8PathBuf {
+    let blocked = dir.join(format!("{stream}/consumers/.{consumer}.json.tmp"));
+    std::fs::create_dir(&blocked).unwrap();
+    blocked
+}
+
+#[test]
+fn a_stream_opens_although_the_disk_is_full() {
+    for retention in ["limits", "workqueue", "interest"] {
+        let mut t = TestEngine::new();
+        let config = json!({"name": "S", "subjects": ["s"], "retention": retention, "max_msgs": 3});
+        stream(&mut t, config);
+        durable(&mut t, "S", "c", json!({}));
+        // The limits remove messages that the saved consumer has yet to deliver
+        for i in 1..=10 {
+            t.publish("s", None, &i.to_string());
+        }
+        t.crash_and(|dir| drop(refuse_to_save(dir, "S", "c")));
+        let got = t.fetch("S", "c", 10);
+        assert_eq!(payloads(&got), ["8", "9", "10"], "{retention}");
+        // A consumer that is behind on the disk catches up at each start
+        assert_eq!(t.publish("s", None, "11")["seq"], 11, "{retention}");
+        for (_, ack) in &got {
+            t.send(ack, None, None, "+ACK");
+        }
+        let left = if retention == "limits" { 3 } else { 1 };
+        assert_eq!(t.messages("S"), left, "{retention}");
+        t.crash();
+        let got = t.fetch("S", "c", 10);
+        assert_eq!(payloads(&got).last(), Some(&"11"), "{retention}");
+    }
+}
+
+/// Stream S keeps its first message and loses the others in a power cut, while
+/// what its consumer saved counts them as delivered, and cannot be replaced
+fn lose_messages_that_a_consumer_has_delivered(t: &mut TestEngine) -> Utf8PathBuf {
+    durable(t, "S", "c", json!({}));
+    lose_messages_that_are_delivered(t)
+}
+
+/// The same for a consumer c that exists
+fn lose_messages_that_are_delivered(t: &mut TestEngine) -> Utf8PathBuf {
+    t.publish("s", None, "m1");
+    t.engine.sync_sources();
+    t.store("S").flush().unwrap();
+    let segment = t.file("S").join(FIRST_SEGMENT);
+    let synced = std::fs::read(&segment).unwrap();
+    for i in 2..=10 {
+        t.publish("s", None, &format!("m{i}"));
+    }
+    let got = t.fetch("S", "c", 100);
+    assert_eq!(got.len(), 10);
+    for (_, ack) in &got[1..] {
+        t.send(ack, Some("confirm"), None, "+ACK");
+    }
+    let mut blocked = Utf8PathBuf::new();
+    t.crash_and(|dir| {
+        std::fs::write(&segment, synced).unwrap();
+        blocked = refuse_to_save(dir, "S", "c");
+    });
+    blocked
+}
+
+#[test]
+fn a_stream_that_lost_messages_takes_new_ones_only_once_its_consumers_are_saved() {
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "S", "subjects": ["s"]}));
+    let blocked = lose_messages_that_a_consumer_has_delivered(&mut t);
+    // Also if it is killed again meanwhile
+    for _ in 0..2 {
+        assert_eq!(t.messages("S"), 1);
+        t.engine.tick();
+        let refused = t.publish("s", None, "new2");
+        assert_eq!(refused["error"]["code"], 503, "{refused}");
+        assert_eq!(error_code(&refused), 10077);
+        assert_eq!(t.messages("S"), 1);
+        t.crash();
+    }
+    // What is there can be acknowledged and deleted
+    assert_eq!(t.consumer("S", "c")["num_ack_pending"], 1);
+    let deleted = t.request("STREAM.MSG.DELETE.S", json!({"seq": 1}));
+    assert_eq!(deleted["success"], true, "{deleted}");
+    assert_eq!(t.consumer("S", "c")["num_ack_pending"], 0);
+
+    // Once there is room, it goes on by itself
+    std::fs::remove_dir(&blocked).unwrap();
+    t.engine.tick();
+    assert_eq!(t.publish("s", None, "new2")["seq"], 2);
+    t.crash();
+    assert_eq!(t.publish("s", None, "new3")["seq"], 3);
+    assert_eq!(payloads(&t.fetch("S", "c", 100)), ["new2", "new3"]);
+}
+
+#[test]
+fn a_mirror_that_lost_messages_takes_them_again_once_its_consumers_are_saved() {
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "O", "subjects": ["s"]}));
+    stream(&mut t, json!({"name": "S", "mirror": {"name": "O"}}));
+    let blocked = lose_messages_that_a_consumer_has_delivered(&mut t);
+    t.engine.commit();
+    assert_eq!(t.messages("O"), 10);
+    assert_eq!(t.messages("S"), 1);
+    std::fs::remove_dir(&blocked).unwrap();
+    t.engine.tick();
+    t.engine.commit();
+    assert_eq!(t.messages("S"), 10);
+    t.crash();
+    let again: Vec<String> = (2..=10).map(|i| format!("m{i}")).collect();
+    assert_eq!(payloads(&t.fetch("S", "c", 100)), again);
+}
+
+#[test]
+fn a_stream_takes_messages_once_the_consumer_that_cannot_be_saved_is_deleted() {
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "S", "subjects": ["s"]}));
+    lose_messages_that_a_consumer_has_delivered(&mut t);
+    // Its file would come back at the next start, and count new messages as delivered
+    let (file, aside) = (t.file("S/consumers/c.json"), t.file("S/aside"));
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let failed = t.request("CONSUMER.DELETE.S.c", Value::Null);
+    assert!(failed["error"].is_object(), "{failed}");
+    assert_eq!(t.publish("s", None, "new2")["error"]["code"], 503);
+
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    let deleted = t.request("CONSUMER.DELETE.S.c", Value::Null);
+    assert_eq!(deleted["success"], true, "{deleted}");
+    assert_eq!(t.publish("s", None, "new2")["seq"], 2);
+}
+
+/// After a power cut the removed file could be back, once the stream has new messages
+#[cfg(unix)]
+#[test]
+fn a_stream_takes_messages_only_once_the_removal_of_its_consumer_is_synced() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "S", "subjects": ["s"]}));
+    lose_messages_that_a_consumer_has_delivered(&mut t);
+    let dir = t.file("S/consumers");
+    // Files in it can be removed, but it cannot be opened, so not be synced
+    let set_mode = |mode| {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o300);
+    let as_root = std::fs::File::open(&dir).is_ok();
+    if !as_root {
+        // Also the second time, when the file is gone already
+        for _ in 0..2 {
+            let failed = t.request("CONSUMER.DELETE.S.c", Value::Null);
+            assert!(failed["error"].is_object(), "{failed}");
+            assert!(!t.file("S/consumers/c.json").exists());
+            assert_eq!(t.publish("s", None, "new2")["error"]["code"], 503);
+        }
+    }
+    set_mode(0o700);
+    let deleted = t.request("CONSUMER.DELETE.S.c", Value::Null);
+    assert_eq!(deleted["success"], true, "{deleted}");
+    assert_eq!(t.publish("s", None, "new2")["seq"], 2);
+}
+
+#[test]
+fn a_consumer_that_cannot_be_saved_does_not_hold_up_the_others() {
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "S", "subjects": ["s"]}));
+    for name in ["a", "z"] {
+        durable(&mut t, "S", name, json!({}));
+    }
+    let blocked = lose_messages_that_a_consumer_has_delivered(&mut t);
+    for name in ["a", "z"] {
+        // As if they had delivered all of it as well
+        let saved = std::fs::read_to_string(t.file("S/consumers/c.json")).unwrap();
+        let saved = saved.replace(
+            "\"durable_name\":\"c\"",
+            &format!("\"durable_name\":\"{name}\""),
+        );
+        let saved = saved.replace("\"name\":\"c\"", &format!("\"name\":\"{name}\""));
+        std::fs::write(t.file(&format!("S/consumers/{name}.json")), saved).unwrap();
+    }
+    t.crash_and(|dir| {
+        for name in ["a", "z"] {
+            refuse_to_save(dir, "S", name);
+        }
+        std::fs::remove_dir(&blocked).unwrap();
+    });
+    let ahead = |t: &TestEngine| -> Vec<String> {
+        let consumers = t.engine.streams["S"].consumers.values();
+        let ahead = consumers.filter(|c| c.is_ahead_on_disk());
+        ahead.map(|c| c.name.clone()).collect()
+    };
+    assert_eq!(ahead(&t), ["a", "z"]);
+    std::fs::remove_dir(t.file("S/consumers/.z.json.tmp")).unwrap();
+    t.engine.tick();
+    assert_eq!(ahead(&t), ["a"]);
+    let errors = &mut t.engine.streams.get_mut("S").unwrap().errors;
+    assert!(errors.save.worked(), "the log says that it works again");
+}
+
+/// Whichever is looked at first when the stream is opened
+#[test]
+fn a_start_does_not_say_that_consumers_are_saved_while_one_is_not() {
+    for blocked in ["a", "z"] {
+        let mut t = TestEngine::new();
+        stream(&mut t, json!({"name": "S", "subjects": ["s"]}));
+        for name in ["a", "z"] {
+            durable(&mut t, "S", name, json!({}));
+        }
+        t.publish("s", None, "m1");
+        let segment = t.file("S").join(FIRST_SEGMENT);
+        let synced = std::fs::read(&segment).unwrap();
+        t.publish("s", None, "m2");
+        for name in ["a", "z"] {
+            for (_, ack) in t.fetch("S", name, 2) {
+                t.send(&ack, Some("confirm"), None, "+ACK");
+            }
+        }
+        t.crash_and(|dir| {
+            std::fs::write(&segment, synced).unwrap();
+            refuse_to_save(dir, "S", blocked);
+        });
+        let stream = t.engine.streams.get_mut("S").unwrap();
+        let ahead = stream.consumers.values().filter(|c| c.is_ahead_on_disk());
+        assert_eq!(ahead.map(|c| &c.name).collect::<Vec<_>>(), [blocked]);
+        assert!(stream.errors.save.worked(), "{blocked}: not failing");
+    }
+}
+
+#[test]
+fn an_inactive_consumer_that_cannot_be_deleted_is_logged_once() {
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "S", "subjects": ["s"]}));
+    durable(&mut t, "S", "c", json!({"inactive_threshold": 50_000_000}));
+    lose_messages_that_are_delivered(&mut t);
+    let file = t.file("S/consumers/c.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    t.run_for(Duration::from_millis(100));
+    let stream = t.engine.streams.get_mut("S").unwrap();
+    assert_eq!(stream.consumers.len(), 1);
+    assert!(!stream.errors.delete.failed(), "not logged");
+    std::fs::remove_dir(&file).unwrap();
+    t.engine.tick();
+    let stream = t.engine.streams.get_mut("S").unwrap();
+    assert_eq!(stream.consumers.len(), 0);
+    assert!(!stream.errors.delete.worked(), "still failing");
+    assert_eq!(t.publish("s", None, "new2")["seq"], 2);
+}
+
+/// It is never saved while the broker runs
+#[test]
+fn an_ephemeral_consumer_does_not_keep_a_stream_from_taking_messages() {
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "S", "subjects": ["s"]}));
+    let config = json!({"name": "e", "ack_policy": "explicit",
+                        "inactive_threshold": 600_000_000_000_i64});
+    let created = t.request(
+        "CONSUMER.CREATE.S.e",
+        json!({"stream_name": "S", "config": config}),
+    );
+    assert!(created.get("error").is_none(), "{created}");
+    t.publish("s", None, "m1");
+    let segment = t.file("S").join(FIRST_SEGMENT);
+    let synced = std::fs::read(&segment).unwrap();
+    t.publish("s", None, "m2");
+    assert_eq!(t.fetch("S", "e", 2).len(), 2);
+    for stream in t.engine.streams.values_mut() {
+        stream.flush().unwrap();
+    }
+    assert!(t.file("S/consumers/e.json").exists());
+    t.crash_and(|_| std::fs::write(&segment, synced).unwrap());
+    assert_eq!(t.publish("s", None, "new2")["seq"], 2);
+    assert_eq!(payloads(&t.fetch("S", "e", 1)), ["new2"]);
+}
+
 #[test]
 fn a_consumer_is_saved_only_once_the_removal_of_its_messages_is_synced() {
     let mut t = TestEngine::with_sync_interval(Duration::from_secs(3600));
