@@ -12,7 +12,7 @@ a Rust library.
 ### Known problems
 
 - **A power cut can lose messages that were confirmed**, even with `sync_interval: always`, in
-  a rare case: after a stream was purged, or after its limits removed more than 256 messages,
-  if it is small enough to have only one file.
+  a rare case: after a stream was purged, or after its limits removed more than 256 messages
+  while it had only one file.
 - **A full disk may not get free again.** The broker may then be unable to delete from a
   stream, also what consumers have acknowledged, and cannot store new messages.

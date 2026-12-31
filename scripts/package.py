@@ -70,7 +70,7 @@ def check(directory):
             with tarfile.open(fileobj=io.BytesIO(content)) as tar:
                 entries = {entry.name: entry for entry in tar}
         except (tarfile.TarError, OSError, EOFError) as err:
-            problems.append(f"{archive} cannot be read: {err}")
+            problems.append(f"{archive} cannot be read: {str(err).partition(':')[0]}")
             continue
         wanted = {f"{expected[archive]}/{Path(file).name}" for file in [PROGRAM, *FILES]}
         if entries.keys() != wanted:

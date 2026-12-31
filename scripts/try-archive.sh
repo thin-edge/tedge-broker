@@ -47,6 +47,9 @@ if grep -q "Listening for MQTT.*:$mqtt" broker.log; then
         "INFO {"*) echo "NATS answers" ;;
         *) echo "NATS does not answer" >&2; status=1 ;;
     esac
+else
+    echo "The broker did not start to listen for MQTT" >&2
+    status=1
 fi
 kill "$pid" 2> /dev/null || true
 code=0
