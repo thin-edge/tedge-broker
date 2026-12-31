@@ -689,11 +689,15 @@ impl Stream {
     fn remove(&mut self, seq: u64, subject: &[u8]) -> Result<bool, ApiError> {
         let removed = self.store.delete(seq)?;
         if removed {
-            for consumer in self.consumers.values_mut() {
-                consumer.on_removed(seq, Some(subject));
-            }
+            self.on_removed(seq, subject);
         }
         Ok(removed)
+    }
+
+    fn on_removed(&mut self, seq: u64, subject: &[u8]) {
+        for consumer in self.consumers.values_mut() {
+            consumer.on_removed(seq, Some(subject));
+        }
     }
 
     /// The consumers end, and what waits on them is told
@@ -1078,7 +1082,13 @@ impl Stream {
                 matching.truncate(matching.len() - keep);
                 let mut purged = 0;
                 for seq in matching {
-                    if self.store.delete(seq)? {
+                    // Those kept may replace it, and may not be written yet
+                    let deleted = if request.keep > 0 || request.seq > 0 {
+                        self.store.delete(seq)?
+                    } else {
+                        self.store.delete_unneeded(seq)?
+                    };
+                    if deleted {
                         purged += 1;
                     }
                 }
@@ -1120,7 +1130,13 @@ impl Stream {
             return Err(ApiError::new(500, 10057, "message delete not permitted"));
         }
         match self.store.get(seq)? {
-            Some(msg) => self.remove(seq, &msg.subject),
+            Some(msg) => {
+                let removed = self.store.delete_unneeded(seq)?;
+                if removed {
+                    self.on_removed(seq, &msg.subject);
+                }
+                Ok(removed)
+            }
             None => Ok(false),
         }
     }
@@ -1359,7 +1375,7 @@ impl Stream {
             }
             // Once one fails, the others most likely do too. They are removed
             // later: whoever asked for this cannot do more about it.
-            if !self.unremoved.is_empty() || self.store.delete(seq).is_err() {
+            if !self.unremoved.is_empty() || self.store.delete_unneeded(seq).is_err() {
                 self.unremoved.insert(seq);
             }
         }
@@ -1410,7 +1426,7 @@ impl Stream {
                 return Ok(false);
             }
         }
-        Ok(self.store.delete(seq)?)
+        Ok(self.store.delete_unneeded(seq)?)
     }
 
     /// Tries again to remove what could not be removed

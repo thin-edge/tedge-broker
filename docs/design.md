@@ -100,7 +100,15 @@ sessions left behind do not hold up the others.
 
 Streams are stored under `store_dir` in `src/store/`'s format: append-only
 segment files with a CRC per record, and recovery that truncates a write cut
-short by a crash. `examples/store_tool.rs` drives the store on its own for
+short by a crash. A segment is removed once all its messages are deleted. On
+a full disk deleting the oldest messages of a stream makes room: if no new
+segment can be started, delete records go to the last one although it is full.
+If an older message stays, such as one in flight, the delete records of those
+after it have to be on disk first, and there may be no room for them until that
+message goes too. A message that a newer one may replace stays until there is
+room, so that a crash does not take both. That is also so for a purge that keeps
+some, and for all records of the two MQTT logs.
+`examples/store_tool.rs` drives the store on its own for
 crash testing and benchmarks:
 
 ```sh

@@ -21,6 +21,10 @@
 //!
 //! A write that fails, such as on a full disk, leaves nothing behind in the
 //! file: what it was to write stays in memory, and the next write tries again.
+//! If there is no room for a new segment, delete records of messages that are not
+//! needed any more go to the active one although it is full, so that deleting the
+//! oldest makes room. If an older one stays, there has to be room for the delete
+//! records of the others.
 //! Damage to a file costs the messages it hits, not the rest of the store. A
 //! segment that cannot be read at all when the store is opened is renamed, to
 //! `00000000000000000001.seg.damaged`, and not used again.
@@ -260,8 +264,13 @@ pub struct StreamStore {
     cached: VecDeque<u64>,
     /// Records appended to the active segment but not yet written to it
     wbuf: Vec<u8>,
+    /// How much of that are delete records
+    wbuf_deletes: u64,
     /// Part of a failed write may still be at the end of the active segment
     torn: bool,
+    /// No segment could be started, nor one removed since, and there was no sync:
+    /// deletes do not try again until then, as failing can take long
+    no_room: bool,
     read_cache: Option<ReadCache>,
     /// Data was written to the active segment since its last sync
     dirty: bool,
@@ -427,7 +436,9 @@ impl StreamStore {
             bytes: 0,
             cached: VecDeque::new(),
             wbuf: Vec::new(),
+            wbuf_deletes: 0,
             torn: false,
+            no_room: false,
             read_cache: None,
             dirty: false,
             unsynced: Vec::new(),
@@ -588,7 +599,7 @@ impl StreamStore {
 
     /// Changes limits and sync policy, removing messages the new limits exclude
     pub fn reconfigure(&mut self, config: StoreConfig) -> Result<(), StoreError> {
-        self.record_limited()?;
+        self.record_limited(true)?;
         self.config = config;
         self.apply_limits(now_nanos())
     }
@@ -638,6 +649,7 @@ impl StreamStore {
             return Err(e).ctx("write", &segment.path);
         }
         self.wbuf.clear();
+        self.wbuf_deletes = 0;
         if self.wbuf.capacity() > 4 * WRITE_BUFFER {
             self.wbuf = Vec::new();
         }
@@ -646,6 +658,7 @@ impl StreamStore {
 
     /// Takes what needs to be synced, so another thread can do it
     pub fn take_sync_work(&mut self) -> Result<Option<SyncWork>, StoreError> {
+        self.no_room = false;
         self.flush()?;
         let mut files = Vec::new();
         if self.dirty {
@@ -915,7 +928,7 @@ impl StreamStore {
     /// interest stream does for a message nobody is interested in
     pub fn skip_msg(&mut self, timestamp: i64) -> Result<u64, StoreError> {
         let seq = self.append(b"", None, b"", timestamp)?;
-        self.delete(seq)?;
+        self.delete_unneeded(seq)?;
         Ok(seq)
     }
 
@@ -1066,16 +1079,31 @@ impl StreamStore {
     }
 
     /// Removes one message; returns `false` if it was not stored
+    ///
+    /// On a full disk it may fail, as it may need a new segment. Then the message
+    /// stays, which is right if another one is to take its place: a crash could
+    /// otherwise take both, as that one may not be written yet.
     pub fn delete(&mut self, seq: u64) -> Result<bool, StoreError> {
-        self.delete_message(seq, None)
+        self.delete_message(seq, None, false)
+    }
+
+    /// [`Self::delete`] for a message that nobody needs any more and no other one
+    /// replaces, such as one that is acknowledged: it makes room on a full disk
+    pub fn delete_unneeded(&mut self, seq: u64) -> Result<bool, StoreError> {
+        self.delete_message(seq, None, true)
     }
 
     /// [`Self::delete`] without reading its segment
     pub(crate) fn delete_stored(&mut self, message: Stored) -> Result<bool, StoreError> {
-        self.delete_message(message.seq, Some(message.len))
+        self.delete_message(message.seq, Some(message.len), false)
     }
 
-    fn delete_message(&mut self, seq: u64, len: Option<u32>) -> Result<bool, StoreError> {
+    fn delete_message(
+        &mut self,
+        seq: u64,
+        len: Option<u32>,
+        make_room: bool,
+    ) -> Result<bool, StoreError> {
         if seq < self.first_seq
             || seq > self.last_seq
             || self.deleted.contains(seq)
@@ -1083,8 +1111,18 @@ impl StreamStore {
         {
             return Ok(false);
         }
-        self.roll_if_needed(self.last_seq + 1)?;
-        self.record_limited()?;
+        if make_room {
+            // They wait in memory while the disk is full, so there is a limit. Not
+            // for the oldest message: it may be all that keeps files from going.
+            let most = self.config.segment_size.max(WRITE_BUFFER as u64);
+            if self.wbuf_deletes >= most && seq != self.first_seq {
+                self.flush()?;
+            }
+            self.roll_for_delete()?;
+        } else {
+            self.roll_if_needed(self.last_seq + 1)?;
+        }
+        self.record_limited(make_room)?;
         self.write_delete(seq);
         self.forget(seq, len)?;
         self.after_write()?;
@@ -1096,16 +1134,26 @@ impl StreamStore {
     }
 
     /// Writes down which messages the limits removed, as they would come back
-    /// if the limits had room for them when the store is opened
-    fn record_limited(&mut self) -> Result<(), StoreError> {
+    /// if the limits had room for them when the store is opened. With `make_room`,
+    /// any number of them one by one if there is no room for a file
+    fn record_limited(&mut self, make_room: bool) -> Result<(), StoreError> {
         if self.limited.is_empty() {
             return Ok(());
         }
-        let limited: Vec<u64> = self.limited.iter_from(0).take(MAX_LIMITED + 1).collect();
-        if limited.len() > MAX_LIMITED || self.segments.is_empty() {
-            return self.write_head(self.first_seq);
+        let few = self.limited.iter_from(0).nth(MAX_LIMITED).is_none();
+        // Not to a file while messages may be waiting for room: it would say that
+        // the stream starts after them, and a crash takes them
+        let no_file = make_room && self.no_room;
+        if !(few || no_file) || self.segments.is_empty() {
+            match self.write_head(self.first_seq) {
+                Err(e) if make_room && !self.segments.is_empty() => {
+                    debug!("Writing delete records instead: {e}");
+                }
+                written => return written,
+            }
         }
         self.open_writer()?;
+        let limited: Vec<u64> = self.limited.iter_from(0).collect();
         for seq in limited {
             self.write_delete(seq);
         }
@@ -1119,7 +1167,9 @@ impl StreamStore {
         let start = self.wbuf.len();
         record::encode(&mut self.wbuf, &Record::Delete { seq });
         let segment = self.segments.last_mut().expect("an active segment");
-        segment.len += (self.wbuf.len() - start) as u64;
+        let len = (self.wbuf.len() - start) as u64;
+        segment.len += len;
+        self.wbuf_deletes += len;
     }
 
     /// Removes every message; sequence numbers continue from where they were
@@ -1136,6 +1186,7 @@ impl StreamStore {
         // cannot bring the purged messages back.
         self.write_head(next_seq)?;
         self.wbuf.clear();
+        self.wbuf_deletes = 0;
         self.torn = false;
         self.writer = None;
         self.unsynced.clear();
@@ -1236,6 +1287,23 @@ impl StreamStore {
             return self.open_writer();
         }
         self.start_segment(next_seq)
+    }
+
+    /// Makes sure that there is a segment to write delete records to
+    ///
+    /// A full disk may have no room for a new one. The active segment takes them
+    /// then, however full it is: that is what empties segments and makes room.
+    fn roll_for_delete(&mut self) -> Result<(), StoreError> {
+        if !self.no_room || self.segments.is_empty() {
+            match self.roll_if_needed(self.last_seq + 1) {
+                Err(e) if !self.segments.is_empty() => {
+                    debug!("Writing delete records to a full segment: {e}");
+                    self.no_room = true;
+                }
+                rolled => return rolled,
+            }
+        }
+        self.open_writer()
     }
 
     /// Opens the active segment for appending, if it is not yet
@@ -1734,6 +1802,7 @@ impl StreamStore {
             // removed the segment are applied again on open.
             self.dir_dirty = true;
             self.limited.remove_range(0, segment.next_seq - 1);
+            self.no_room = false;
         }
         Ok(())
     }

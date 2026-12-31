@@ -124,15 +124,12 @@ fn consumed_messages_are_removed_once_the_disk_allows_it_again() {
             json!({"name": "S", "subjects": ["s"], "retention": retention}),
         );
         durable(&mut t, "S", "c", json!({"ack_policy": ack_policy}));
-        // The next record needs a new segment
         t.store("S").set_segment_size(1);
         for i in 1..=4 {
             t.publish("s", None, &i.to_string());
         }
         let got = t.fetch("S", "c", 4);
-        // A directory in its place, as a stand-in for a disk without room
-        let next = t.file("S/msgs/00000000000000000005.seg");
-        std::fs::create_dir(&next).unwrap();
+        let refused = t.store("S").refuse_deletes();
         for (_, ack) in &got[..3] {
             t.send(ack, None, None, "+ACK");
         }
@@ -140,10 +137,120 @@ fn consumed_messages_are_removed_once_the_disk_allows_it_again() {
         assert_eq!(t.messages("S"), 4, "{retention}");
         assert_eq!(t.consumer("S", "c")["num_ack_pending"], 1, "{retention}");
 
-        std::fs::remove_dir(&next).unwrap();
+        drop(refused);
         t.engine.tick();
         assert_eq!(t.messages("S"), 1, "{retention}");
     }
+}
+
+#[test]
+fn consumed_messages_make_room_although_no_segment_can_be_started() {
+    for retention in ["workqueue", "interest"] {
+        let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+        stream(
+            &mut t,
+            json!({"name": "S", "subjects": ["s"], "retention": retention}),
+        );
+        durable(&mut t, "S", "c", json!({}));
+        // Each message fills a segment
+        t.store("S").set_segment_size(1);
+        for i in 1..=6 {
+            t.publish("s", None, &i.to_string());
+        }
+        let got = t.fetch("S", "c", 6);
+        let full = t.store("S").refuse_new_files();
+        let refused = t.publish("s", None, "7");
+        assert_eq!(refused["error"]["code"], 503, "{refused}");
+        for (_, ack) in &got {
+            t.send(ack, None, None, "+ACK");
+        }
+        assert_eq!(t.messages("S"), 0, "{retention}");
+        for i in 1..=5 {
+            let file = t.file(&format!("S/msgs/{i:020}.seg"));
+            assert!(!file.exists(), "{retention}: {file}");
+        }
+        drop(full);
+        assert_eq!(t.publish("s", None, "7")["seq"], 7);
+        t.crash();
+        assert_eq!(payloads(&t.fetch("S", "c", 2)), ["7"], "{retention}");
+    }
+}
+
+#[test]
+fn the_last_value_stays_while_a_new_one_cannot_be_written() {
+    // Replaced by the limit for a subject, or with a purge that keeps the new one
+    let purges = [
+        None,
+        Some(json!({"filter": "kv.a", "keep": 1})),
+        Some(json!({"filter": "kv.a", "seq": 3})),
+    ];
+    for purge in purges {
+        let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+        let limit = if purge.is_some() { -1 } else { 1 };
+        stream(
+            &mut t,
+            json!({"name": "KV", "subjects": ["kv.*"], "max_msgs_per_subject": limit}),
+        );
+        t.store("KV").set_segment_size(1);
+        t.publish("kv.a", None, "1");
+        t.publish("kv.b", None, "1");
+        t.store("KV").sync().unwrap();
+        // The new value still fits into the segment, but fills it
+        let size = t.store("KV").file_bytes_from(2) + 1;
+        t.store("KV").set_segment_size(size);
+        t.store("KV").fail_writes();
+        let last = t.store("KV").state().last_seq;
+        let next = t.file(&format!("KV/msgs/{:020}.seg", last + 2));
+        std::fs::create_dir(&next).unwrap();
+        let refused = t.publish("kv.a", None, "2");
+        assert!(refused["error"].is_object(), "{refused}");
+        if let Some(purge) = purge {
+            let refused = t.request("STREAM.PURGE.KV", purge);
+            assert!(refused["error"].is_object(), "{refused}");
+        }
+        t.crash_and(|_| std::fs::remove_dir(&next).unwrap());
+        let got = t.request("STREAM.MSG.GET.KV", json!({"last_by_subj": "kv.a"}));
+        assert_eq!(got["message"]["seq"], 1, "{got}");
+    }
+}
+
+#[test]
+fn a_message_without_interest_leaves_nothing_although_no_segment_can_be_started() {
+    let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+    stream(
+        &mut t,
+        json!({"name": "S", "subjects": ["s", "o"], "retention": "interest"}),
+    );
+    durable(&mut t, "S", "c", json!({"filter_subject": "s"}));
+    t.publish("s", None, "1");
+    // What takes the place of the next one fills the segment
+    let size = t.store("S").file_bytes_from(1) + 1;
+    t.store("S").set_segment_size(size);
+    let full = t.store("S").refuse_new_files();
+    assert_eq!(t.publish("o", None, "2")["seq"], 2);
+    assert_eq!(t.messages("S"), 1);
+    drop(full);
+    t.crash();
+    assert_eq!(t.messages("S"), 1);
+}
+
+#[test]
+fn messages_can_be_deleted_although_no_segment_can_be_started() {
+    let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+    stream(&mut t, json!({"name": "S", "subjects": ["s", "o"]}));
+    t.store("S").set_segment_size(1);
+    for i in 1..=4 {
+        t.publish("s", None, &i.to_string());
+    }
+    t.publish("o", None, "5");
+    let full = t.store("S").refuse_new_files();
+    let deleted = t.request("STREAM.MSG.DELETE.S", json!({"seq": 1}));
+    assert_eq!(deleted["success"], true, "{deleted}");
+    let purged = t.request("STREAM.PURGE.S", json!({"filter": "s"}));
+    assert_eq!(purged["purged"], 3, "{purged}");
+    drop(full);
+    t.crash();
+    assert_eq!(t.store("S").state().first_seq, 5);
 }
 
 #[test]
@@ -158,15 +265,14 @@ fn a_consumer_is_not_saved_while_its_messages_cannot_be_removed() {
     t.publish("w", None, "1");
     t.publish("w", None, "2");
     let got = t.fetch("W", "c", 1);
-    let next = t.file("W/msgs/00000000000000000003.seg");
-    std::fs::create_dir(&next).unwrap();
+    let refused = t.store("W").refuse_deletes();
     // Nor is the ack confirmed
     t.send(&got[0].1, Some("confirm"), None, "+ACK");
     assert!(replies_to(&t.take(), "confirm").is_empty());
     let stream = t.engine.streams.get_mut("W").unwrap();
     stream.set_consumers_aside();
     stream.tick(t.router.as_ref(), true);
-    t.crash_and(|_| std::fs::remove_dir(&next).unwrap());
+    t.crash_and(|_| drop(refused));
     // Otherwise the first message would stay, and nobody would get it
     assert_eq!(payloads(&t.fetch("W", "c", 2)), vec!["1", "2"]);
 }
@@ -215,18 +321,12 @@ fn messages_of_a_deleted_consumer_are_removed_once_the_disk_allows_it() {
         for i in 1..=3 {
             t.publish("s", None, &i.to_string());
         }
-        // Neither can a segment be started nor the start of the stream be moved
-        let blocked = ["00000000000000000004.seg", "head.json"];
-        let blocked = blocked.map(|name| t.file(&format!("S/msgs/{name}")));
-        for path in &blocked {
-            std::fs::create_dir(path).unwrap();
-        }
+        // Nor can the start of the stream be moved
+        let refused = t.store("S").refuse_deletes();
         let deleted = t.request("CONSUMER.DELETE.S.c", Value::Null);
         assert_eq!(deleted["success"], true, "{deleted}");
         assert_eq!(t.messages("S"), 3, "{other}");
-        for path in &blocked {
-            std::fs::remove_dir(path).unwrap();
-        }
+        drop(refused);
         t.engine.tick();
         assert_eq!(t.messages("S"), 0, "{other}");
     }
@@ -250,13 +350,9 @@ fn a_failed_purge_is_made_up_for_without_looking_at_each_sequence() {
         t.store("S").skip_to(1 << 60).unwrap();
         t.publish("s", None, "last");
         t.store("S").sync().unwrap();
-        // Neither the purge works nor the delete records, which need a segment
+        // Neither the purge works nor the delete records
         t.store("S").set_segment_size(1);
-        let next = format!("S/msgs/{:020}.seg", (1u64 << 60) + 1);
-        let blocked = [t.file("S/msgs/head.json"), t.file(&next)];
-        for path in &blocked {
-            std::fs::create_dir(path).unwrap();
-        }
+        let refused = t.store("S").refuse_deletes();
         let first = t.file("S/msgs/00000000000000000001.seg");
         let away = t.file("S/away");
         std::fs::rename(&first, &away).unwrap();
@@ -264,9 +360,7 @@ fn a_failed_purge_is_made_up_for_without_looking_at_each_sequence() {
         t.request("CONSUMER.DELETE.S.c", Value::Null);
         // The info would read the first message, and keep its index in memory
         assert_eq!(t.store("S").state().msgs, 1801);
-        for path in &blocked {
-            std::fs::remove_dir(path).unwrap();
-        }
+        drop(refused);
         if other {
             durable(&mut t, "S", "other", json!({"deliver_policy": "new"}));
         }
@@ -302,6 +396,26 @@ fn a_deleted_consumer_makes_room_although_the_disk_is_full() {
     let _ = t.store("S").sync();
     t.engine.tick();
     assert!(files(&t) < before / 2, "{} of {before}", files(&t));
+}
+
+/// As above, but another consumer stays, so that the stream is not purged
+#[test]
+fn a_deleted_consumer_makes_room_although_no_segment_can_be_started() {
+    let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+    stream(
+        &mut t,
+        json!({"name": "S", "subjects": ["s", "o"], "retention": "interest"}),
+    );
+    durable(&mut t, "S", "c", json!({"filter_subject": "s"}));
+    durable(&mut t, "S", "other", json!({"filter_subject": "o"}));
+    t.store("S").set_segment_size(1);
+    for i in 1..=3 {
+        t.publish("s", None, &i.to_string());
+    }
+    let _full = t.store("S").refuse_new_files();
+    t.request("CONSUMER.DELETE.S.c", Value::Null);
+    assert_eq!(t.messages("S"), 0);
+    assert!(!t.file(&format!("S/{FIRST_SEGMENT}")).exists());
 }
 
 #[test]
