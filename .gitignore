@@ -9,3 +9,4 @@ fuzz/Cargo.lock
 .claude/settings.local.json
 .tools/
 __pycache__/
+dist/
