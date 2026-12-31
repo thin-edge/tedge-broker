@@ -14,13 +14,13 @@ The tests run against the version in `tests/nats-server-version`.
 
 ## 2.15.4
 
-The [release notes](https://github.com/nats-io/nats-server/releases/tag/v2.15.4) have 89 entries: 9 applies, 11 covered, 21 not affected, 1 open, 47 out of scope.
+The [release notes](https://github.com/nats-io/nats-server/releases/tag/v2.15.4) have 89 entries: 8 applies, 11 covered, 21 not affected, 2 open, 47 out of scope.
 "No." is the place of an entry in the notes, counted from the Go version at the top without the
 points below an entry, as some pull requests have several entries and some entries name none.
 
 | No. | Change | Decision | Here |
 |---|---|---|---|
-| 7 | Post-quantum keys ([#9004](https://github.com/nats-io/nats-server/pull/9004)) | applies | Not the keys (ML-DSA is not supported), but what came with them and the notes do not mention: a `CONNECT` may be longer than `max_control_line`, for long user JWTs. Up to 64 KiB here, in operator mode only; `TestJWT_LongUserJWT` |
+| 7 | Post-quantum keys ([#9004](https://github.com/nats-io/nats-server/pull/9004)) | applies | Not the keys (ML-DSA is not supported), but what came with them and the notes do not mention: a `CONNECT` may be longer than `max_control_line`, for long user JWTs. Here in operator mode only, up to 64 KiB, less with little RAM; `TestJWT_LongUserJWT`. And three more: nobody can log in any more once the JWT of the operator has expired, `TestJWT_OperatorExpires`; the own key of a strict operator signs no accounts, even if it is listed as a signing key; and `allowed_algorithms`, a restriction that the broker does not support and now refuses |
 | 9 | Connection counts without an exclusive lock ([#8905](https://github.com/nats-io/nats-server/pull/8905)) | not affected | There is no such lock |
 | 12 | Heartbeats of the consumers behind mirrors and sources ([#8723](https://github.com/nats-io/nats-server/pull/8723)) | not affected | Mirrors and sources read the store of their origin, without a consumer |
 | 13 | Less contention on the account usage ([#8893](https://github.com/nats-io/nats-server/pull/8893)) | not affected | One thread owns all streams |
@@ -34,7 +34,7 @@ points below an entry, as some pull requests have several entries and some entri
 | 23 | First replies of service imports are lost ([#8929](https://github.com/nats-io/nats-server/pull/8929)) | not affected | The reply subject is known before the request is routed |
 | 25 | Extra space in `MSG` ([#8967](https://github.com/nats-io/nats-server/pull/8967)) | covered | `TestJSParity_AnswersHaveNoExtraSpace` |
 | 26 | Accounts of all operators are trusted ([#8989](https://github.com/nats-io/nats-server/pull/8989)) | covered | `TestJWT_SeveralOperators`. Updates and deletions through the resolver are not supported |
-| 27 | Operators that disagree about the system account are refused ([#8989](https://github.com/nats-io/nats-server/pull/8989)) | applies | The last one won, and a different `system_account` in the configuration was used; `TestJWT_SeveralOperators` |
+| 27 | Operators that disagree about the system account are refused ([#8989](https://github.com/nats-io/nats-server/pull/8989)) | applies | The last one won, and a different `system_account` in the configuration was used, also one that is not the key of an account; `TestJWT_SeveralOperators` |
 | 28 | `>` is not permitted by a rule with `*` (no pull request named) | applies | Right for clients (`TestAuth_WildcardsInSubscribeRules`). As a leaf, the broker did not announce a subscription that a deny rule of the hub covers in part only, so its messages were missing; `TestLeaf_HubDenyRulesLeaveWiderSubscriptions` |
 | 37 | Reserved storage in the account info ([#8886](https://github.com/nats-io/nats-server/pull/8886)) | applies | It was always 0. Copies do not count, as a stream has one; `TestJSParity_ReservedStorage` |
 | 38 | Metadata and its checksum are written in two steps ([#8887](https://github.com/nats-io/nats-server/pull/8887)) | not affected | One file, replaced atomically |
@@ -42,12 +42,12 @@ points below an entry, as some pull requests have several entries and some entri
 | 40 | Interest outside the filter, and messages left in work queues ([#8890](https://github.com/nats-io/nats-server/pull/8890)) | applies | The interest was right (`TestJSParity_InterestOutsideTheFilterOfAConsumer`). A message that the disk did not let the broker remove stayed for good; `consumed_messages_are_removed_once_the_disk_allows_it_again` and the tests after it. Messages that an earlier version left behind are not cleaned up: issue to be opened |
 | 43 | Races between consumer stores and stream updates ([#8901](https://github.com/nats-io/nats-server/pull/8901)) | not affected | One thread |
 | 47 | A deleted message acknowledges earlier ones with `AckAll` ([#8659](https://github.com/nats-io/nats-server/pull/8659)) | covered | `TestJSParity_RemovedMessagesAcknowledgeNoOthers` |
-| 48 | The last delivery stays pending until the next pull ([#8918](https://github.com/nats-io/nats-server/pull/8918)) | applies | The same here; `TestJSParity_LastDeliveryIsNotAcknowledged`. The advisory is not supported |
+| 48 | The last delivery stays pending until the next pull ([#8918](https://github.com/nats-io/nats-server/pull/8918)) | open | The same here. It needs more than the timer: the broker has to remember such messages, or an interest stream removes them. In a change of its own. The advisory is not supported |
 | 49 | First and last sequence after truncation and with filters ([#8919](https://github.com/nats-io/nats-server/pull/8919)) | not affected | Of their two stores, which disagreed; there is one here, and it has no truncation |
 | 51 | Empty blocks and the state per subject after compaction ([#8920](https://github.com/nats-io/nats-server/pull/8920)) | covered | `compaction_never_changes_what_is_stored` |
 | 52 | Consumer state changed while it is written is lost ([#8920](https://github.com/nats-io/nats-server/pull/8920)) | not affected | Changes after the state was taken for writing count as unsaved again |
 | 53 | Removed messages come back after compaction and recovery ([#8922](https://github.com/nats-io/nats-server/pull/8922)) | covered | `deleted_messages_stay_deleted_after_reopening`, `what_the_limits_removed_does_not_come_back_once_others_are_deleted` |
-| 54 | Invalid filters of sources are refused ([#8923](https://github.com/nats-io/nats-server/pull/8923)) | applies | They were accepted, for mirrors too; `TestJSParity_SourceFiltersAreChecked` |
+| 54 | Invalid filters of sources are refused ([#8923](https://github.com/nats-io/nats-server/pull/8923)) | applies | They were accepted, for mirrors too; `TestJSParity_SourceFiltersAreChecked`. A stream that has one goes on, and can be created again with the same configuration |
 | 57 | Status before the last message of a pull ([#8925](https://github.com/nats-io/nats-server/pull/8925)) | not affected | Replicated deliveries only. Here both are sent in order by one thread |
 | 58 | Statuses are lost if pulls share a reply subject ([#8935](https://github.com/nats-io/nats-server/pull/8935)) | not affected | As above: no status is put off |
 | 61 | Overlapping filters in work queues ([#8964](https://github.com/nats-io/nats-server/pull/8964)) | covered | `TestJSParity_WorkQueueFiltersAreCheckedOnUpdate` |
