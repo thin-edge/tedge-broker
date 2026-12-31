@@ -333,11 +333,17 @@ fn read_jwt(value: &str) -> anyhow::Result<String> {
 
 /// The trusted operators and their accounts
 pub(crate) struct Operator {
-    /// Keys that may sign account JWTs, and whether the operator is strict: its
-    /// accounts may sign user JWTs only with their signing keys
-    keys: Vec<(PublicKey, bool)>,
+    keys: Vec<OperatorKey>,
     accounts: HashMap<String, TrustedAccount>,
     pub system_account: Option<String>,
+}
+
+/// A key that may sign account JWTs
+struct OperatorKey {
+    key: PublicKey,
+    /// Accounts may sign user JWTs only with their signing keys
+    strict: bool,
+    validity: Validity,
 }
 
 struct TrustedAccount {
@@ -347,6 +353,8 @@ struct TrustedAccount {
     claims: AccountClaims,
     /// Checked at each login: the broker may start before the clock is set
     validity: Validity,
+    /// Of the operators that trust the key that signed it: one has to be valid
+    operators: Vec<Validity>,
 }
 
 /// Who a user JWT lets in
@@ -370,8 +378,8 @@ impl Operator {
             let jwt = read_jwt(value)?;
             let (claims, issuer) = decode::<OperatorClaims>(&jwt, &[KeyKind::Operator])
                 .with_context(|| format!("Invalid operator JWT {value}"))?;
-            claims
-                .validity()
+            let validity = claims.validity();
+            validity
                 .check()
                 .with_context(|| format!("Invalid operator JWT {value}"))?;
             anyhow::ensure!(
@@ -383,14 +391,22 @@ impl Operator {
                 "The operator JWT {value} is not self-signed"
             );
             let strict = claims.nats.strict_signing_key_usage;
-            if !strict {
-                keys.push((issuer, strict));
-            }
+            let mut signers = Vec::new();
             for key in &claims.nats.signing_keys {
                 let key = PublicKey::decode(key, KeyKind::Operator)
                     .with_context(|| format!("Invalid operator signing key {key}"))?;
-                keys.push((key, strict));
+                signers.push(key);
             }
+            // Its own key signs no accounts if it is strict, listed or not
+            signers.retain(|key| *key != issuer);
+            if !strict {
+                signers.push(issuer);
+            }
+            keys.extend(signers.into_iter().map(|key| OperatorKey {
+                key,
+                strict,
+                validity,
+            }));
             let system = &claims.nats.system_account;
             if !system.is_empty() {
                 anyhow::ensure!(
@@ -422,13 +438,13 @@ impl Operator {
             if let Err(e) = validity.check() {
                 warn!("Users of account {name} cannot connect for now: {e}");
             }
-            let (_, strict) = operator
-                .keys
-                .iter()
-                .find(|(key, _)| *key == issuer)
-                .with_context(|| {
-                    format!("The JWT of account {name} is not signed by a trusted operator")
-                })?;
+            // Several, if a renewed operator JWT is listed next to the old one
+            let signers: Vec<&OperatorKey> =
+                operator.keys.iter().filter(|k| k.key == issuer).collect();
+            anyhow::ensure!(
+                !signers.is_empty(),
+                "The JWT of account {name} is not signed by a trusted operator"
+            );
             anyhow::ensure!(
                 claims.nats.kind == "account" && claims.sub == name,
                 "The JWT given for account {name} is not the JWT of that account"
@@ -436,7 +452,7 @@ impl Operator {
             let account_key = PublicKey::decode(&claims.sub, KeyKind::Account)
                 .with_context(|| format!("Invalid account key {name}"))?;
             let mut keys = Vec::new();
-            if !strict && !claims.nats.strict_signing_key_usage {
+            if !signers.iter().any(|s| s.strict) && !claims.nats.strict_signing_key_usage {
                 keys.push((account_key, None));
             }
             for key in &claims.nats.signing_keys {
@@ -457,6 +473,7 @@ impl Operator {
                     keys,
                     claims: claims.nats,
                     validity,
+                    operators: signers.iter().map(|s| s.validity).collect(),
                 },
             );
         }
@@ -484,6 +501,11 @@ impl Operator {
             .with_context(|| format!("unknown account {account_name}"))?;
         let validity = account.validity;
         validity.check().context("the account")?;
+        let operators = account.operators.iter().map(|o| o.check());
+        operators
+            .reduce(Result::or)
+            .unwrap_or(Ok(()))
+            .context("the operator")?;
         let (_, scope) = account
             .keys
             .iter()
@@ -894,6 +916,29 @@ pub(crate) mod tests {
             let login = s.operator.authenticate(&jwt, None, None).unwrap();
             assert_eq!(login.expires, Some(soon));
         }
+    }
+
+    #[test]
+    fn the_own_key_of_a_strict_operator_signs_no_accounts_even_if_it_is_listed() {
+        let op = Key::new(KeyKind::Operator);
+        let signer = Key::new(KeyKind::Operator);
+        let account = Key::new(KeyKind::Account);
+        let load = |signed_by: &Key| {
+            Operator::load(&OperatorConfig {
+                operators: vec![op.jwt(
+                    &op.public,
+                    json!({"type": "operator", "strict_signing_key_usage": true, "signing_keys": [op.public, signer.public]}),
+                    json!({}),
+                )],
+                resolver: Resolver::Memory(vec![(
+                    account.public.clone(),
+                    signed_by.jwt(&account.public, json!({"type": "account"}), json!({})),
+                )]),
+            })
+        };
+        load(&signer).unwrap();
+        let err = load(&op).err().unwrap().to_string();
+        assert!(err.contains("not signed by a trusted operator"), "{err}");
     }
 
     #[test]

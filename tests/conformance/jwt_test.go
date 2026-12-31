@@ -206,6 +206,54 @@ func TestJWT_ExpiredAccount(t *testing.T) {
 	roundTrip(t, mustNATS(t, b, newUser(t, akp, nil)), uniq("valid"))
 }
 
+// Nobody can log in any more once the JWT of the operator has expired. Who is
+// connected stays.
+func TestJWT_OperatorExpires(t *testing.T) {
+	requireTier(t, "jwt")
+	o := newOperator(t)
+	oc, err := jwt.DecodeOperatorClaims(o.jwt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(4 * time.Second)
+	oc.Expires = expires.Unix()
+	if o.jwt, err = oc.Encode(o.kp); err != nil {
+		t.Fatal(err)
+	}
+	akp, ac := newAccount(t)
+	o.addAccount(t, ac)
+	b := startBroker(t, o.config(), "")
+	nc := mustNATS(t, b, newUser(t, akp, nil))
+	time.Sleep(time.Until(expires) + time.Second)
+	if _, err := tryNATS(b, newUser(t, akp, nil)); !errors.Is(err, nats.ErrAuthorization) {
+		t.Fatalf("login after the operator JWT expired: got %v", err)
+	}
+	roundTrip(t, nc, uniq("connected"))
+}
+
+// A renewed JWT of the operator can be listed next to the one that expires
+func TestJWT_OperatorRenewed(t *testing.T) {
+	requireTier(t, "jwt")
+	o := newOperator(t)
+	oc, err := jwt.DecodeOperatorClaims(o.jwt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(4 * time.Second)
+	oc.Expires = expires.Unix()
+	old, err := oc.Encode(o.kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	akp, ac := newAccount(t)
+	o.addAccount(t, ac)
+	both := fmt.Sprintf("operator: [%q, %q]\n", old, o.jwt)
+	_, rest, _ := strings.Cut(o.config(), "\n")
+	b := startBroker(t, both+rest, "")
+	time.Sleep(time.Until(expires) + time.Second)
+	roundTrip(t, mustNATS(t, b, newUser(t, akp, nil)), uniq("renewed"))
+}
+
 func TestJWT_SigningKeysAndBearerTokens(t *testing.T) {
 	requireTier(t, "jwt")
 	o := newOperator(t)
@@ -369,6 +417,8 @@ func TestJWT_SeveralOperators(t *testing.T) {
 	} {
 		expectRefusedConfig(t, what, conf)
 	}
+	alone := fmt.Sprintf("operator: %q\nsystem_account: SYS\nresolver: MEMORY\n", second(""))
+	expectRefusedConfig(t, "a system account that is not the key of an account", alone)
 }
 
 // expectRefusedConfig checks that a broker of the kind under test ends with

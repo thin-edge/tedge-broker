@@ -17,6 +17,8 @@ use crate::auth::config::AccountConfig;
 use crate::auth::config::ExportKind;
 use crate::auth::config::ResponseType;
 use crate::auth::jwt::Operator;
+use crate::auth::nkey::KeyKind;
+use crate::auth::nkey::PublicKey;
 use crate::config::BrokerConfig;
 use crate::config::UserConfig;
 use crate::jetstream::api::subject_matches;
@@ -116,6 +118,11 @@ impl Accounts {
             Some(operator) => {
                 let (operator, accounts) =
                     Operator::load(operator).context("Invalid operator configuration")?;
+                if let Some(configured) = &config.system_account {
+                    PublicKey::decode(configured, KeyKind::Account).with_context(|| {
+                        format!("system_account {configured} is not the key of an account")
+                    })?;
+                }
                 let system = match (&config.system_account, &operator.system_account) {
                     (Some(configured), Some(theirs)) => {
                         anyhow::ensure!(
