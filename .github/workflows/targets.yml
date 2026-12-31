@@ -67,8 +67,10 @@ jobs:
         run: scripts/run-in-container.sh ${{ matrix.platform }} ${{ matrix.system }} target/${{ matrix.gnu }}/release/tedge-broker "$RUNNER_TEMP/smoke"
 
   macos:
+    # On Linux, as in thin-edge.io: there are few macOS runners. The unit tests in ci.yml
+    # run on macOS
     name: macOS
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -76,4 +78,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-macos
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
       - run: scripts/build-release.sh aarch64-apple-darwin x86_64-apple-darwin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tedge-broker-macos
+          path: target/*-apple-darwin/release/tedge-broker
+          retention-days: 7

@@ -5,8 +5,8 @@
 #   scripts/build-release.sh --list        # the targets, one per line
 #
 # Linux needs cargo-zigbuild and zig: with musl, the program is static; with glibc, it
-# runs with 2.17 and later (2.27 on riscv64). macOS has to be built on macOS. The result
-# is target/<target>/release/tedge-broker.
+# runs with 2.17 and later (2.27 on riscv64). macOS can be built on macOS, and with zig on
+# Linux. The result is target/<target>/release/tedge-broker.
 set -euo pipefail
 
 TARGETS="
@@ -44,6 +44,17 @@ for target in "$@"; do
             ;;
         riscv64gc-*-gnu) cargo zigbuild "${options[@]}" "$target.$RISCV_GLIBC_VERSION" ;;
         *-gnu*) cargo zigbuild "${options[@]}" "$target.$GLIBC_VERSION" ;;
+        *-apple-darwin)
+            if [ "$(uname -s)" = Darwin ]; then
+                cargo build "${options[@]}" "$target"
+            else
+                # zig has no Apple frameworks: these stubs list the symbols that are used.
+                # It also ignores the oldest macOS that rustc asks for
+                env "CARGO_TARGET_${name}_RUSTFLAGS=-L framework=$PWD/scripts/macos-frameworks" \
+                    "$(rustc --print deployment-target --target "$target")" \
+                    cargo zigbuild "${options[@]}" "$target"
+            fi
+            ;;
         *) cargo build "${options[@]}" "$target" ;;
     esac
     ls -l "${CARGO_TARGET_DIR:-target}/$target/release/tedge-broker"
