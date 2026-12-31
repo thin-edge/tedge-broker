@@ -37,7 +37,7 @@ dry run only, without `draft`.
    - start [release.yml](https://github.com/thin-edge/tedge-broker/actions/workflows/release.yml)
      from `main`, with `draft` ticked,
    - read the draft on the page of the releases, and press "Publish release". This makes the
-     tag `v<version>` on the commit that was built. A draft that is not wanted is deleted
+     tag `v<version>` on the commit that was built, and only then the links in the text work. A draft that is not wanted is deleted
      there, and leaves nothing behind.
 
 Done when a maintainer has everything for a decision. Stop there.

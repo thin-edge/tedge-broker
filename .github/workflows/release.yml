@@ -3,10 +3,10 @@ name: release
 # Makes a draft of a GitHub release: the archives of all targets, built and run by
 # targets.yml, with the text for the version in Cargo.toml from CHANGELOG.md.
 #
-# Nothing is public, and there is no tag, until a maintainer looks at the draft and
+# Nothing is released, and there is no tag, until a maintainer looks at the draft and
 # publishes it on the page of the releases. Without `draft`, this is a dry run: the files
 # are the artifact tedge-broker-release of the run, and the text is in its summary. Changes
-# of what makes a release get a dry run in their pull request too.
+# of the workflows and scripts that make a release get a dry run in their pull request.
 
 on:
   workflow_dispatch:
@@ -116,8 +116,9 @@ jobs:
           PRERELEASE: ${{ needs.notes.outputs.prerelease }}
         run: |
           (cd dist && sha256sum --check --strict SHA256SUMS)
-          # Finds drafts as well, which have no tag yet
-          if gh release view "v$VERSION" > /dev/null 2>&1; then
+          # With the drafts, which have no tag yet
+          releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -qxF "v$VERSION" <<< "$releases"; then
             echo "::error::There is a release or a draft of $VERSION already: delete the draft to make a new one"
             exit 1
           fi

@@ -66,8 +66,12 @@ def check(directory):
     for archive in sorted(expected.keys() & found):
         content = (directory / archive).read_bytes()
         sums.append(f"{hashlib.sha256(content).hexdigest()}  {archive}\n")
-        with tarfile.open(fileobj=io.BytesIO(content)) as tar:
-            entries = {entry.name: entry for entry in tar}
+        try:
+            with tarfile.open(fileobj=io.BytesIO(content)) as tar:
+                entries = {entry.name: entry for entry in tar}
+        except (tarfile.TarError, OSError, EOFError) as err:
+            problems.append(f"{archive} cannot be read: {err}")
+            continue
         wanted = {f"{expected[archive]}/{Path(file).name}" for file in [PROGRAM, *FILES]}
         if entries.keys() != wanted:
             problems.append(f"{archive} has {sorted(entries)}, and not {sorted(wanted)}")

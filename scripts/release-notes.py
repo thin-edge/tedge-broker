@@ -31,6 +31,7 @@ def main():
     changelog = (ROOT / "CHANGELOG.md").read_text()
     changes = section(changelog, version)
     if not changes and sys.argv[1:]:
+        print(f"No '## {version}' in CHANGELOG.md yet: this is '## Unreleased'", file=sys.stderr)
         changes = section(changelog, "Unreleased")
     if not changes:
         print(f"CHANGELOG.md has nothing under '## {version}'", file=sys.stderr)

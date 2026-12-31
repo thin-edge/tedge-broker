@@ -60,8 +60,8 @@ these systems, with the program and a configuration to start with:
 | `Darwin x86_64` | `x86_64-apple-darwin` |
 
 Those with `musl` run on every Linux. The ones with `gnu` in place of `musl` use the glibc of
-the system, 2.17 or later (2.27 on riscv64). There is none for Windows: build the broker
-[from its source](#running-it) there.
+the system, 2.17 or later (2.27 on riscv64). If there is no release or no archive for
+your system, as for Windows, build the broker [from its source](#running-it).
 
 Download the one for your system and check it. On macOS, use `curl` as here: the programs are
 not signed by a known developer, and macOS refuses to start such a program if a browser

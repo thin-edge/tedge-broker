@@ -29,13 +29,13 @@ esac
 ./tedge-broker -c tedge-broker.conf --listen "$nats" --mqtt "$mqtt" 2> broker.log &
 pid=$!
 for _ in $(seq 30); do
-    grep -q "MQTT.*$mqtt" broker.log && break
+    grep -q "Listening for MQTT.*:$mqtt" broker.log && break
     kill -0 "$pid" 2> /dev/null || break
     sleep 1
 done
 status=0
-# If it did not start, something else may answer on this port
-if kill -0 "$pid" 2> /dev/null; then
+# If it did not start, something else may answer on this port: leave that alone
+if grep -q "Listening for MQTT.*:$mqtt" broker.log; then
     "$smoke" -mqtt "127.0.0.1:$mqtt" || status=$?
     # A NATS client gets the INFO of the server first
     info=
@@ -47,8 +47,8 @@ if kill -0 "$pid" 2> /dev/null; then
         "INFO {"*) echo "NATS answers" ;;
         *) echo "NATS does not answer" >&2; status=1 ;;
     esac
-    kill "$pid"
 fi
+kill "$pid" 2> /dev/null || true
 code=0
 wait "$pid" || code=$?
 pid=
