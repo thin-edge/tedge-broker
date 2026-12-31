@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct SeqSet {
+pub(crate) struct SeqSet {
     /// First sequence of a range → its last one; ranges neither overlap nor touch
     ranges: BTreeMap<u64, u64>,
 }
@@ -111,6 +111,10 @@ impl SeqSet {
             .flat_map(move |(start, end)| (*start).max(first)..=*end)
     }
 
+    pub fn first(&self) -> Option<u64> {
+        self.ranges.keys().next().copied()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
     }
@@ -152,6 +156,7 @@ mod tests {
                 }
             }
             assert_eq!(ranges.contains(a), model.contains(&a));
+            assert_eq!(ranges.first(), model.first().copied());
             assert_eq!(ranges.count(a, b), model.range(a..=b).count() as u64);
             assert_eq!(
                 ranges.iter_from(a).collect::<Vec<_>>(),
