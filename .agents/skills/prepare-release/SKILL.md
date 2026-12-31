@@ -13,7 +13,8 @@ description: Prepare a release: version, change log and evidence, as a pull requ
 2. **Version**, by [semantic versioning](https://semver.org): before 1.0, a change that breaks
    thin-edge.io, the configuration or the storage raises the second number.
    Compare the public interface with the last tag, for example with `cargo semver-checks`.
-3. **CHANGELOG.md**: what an operator, and a program that embeds the broker, notice. Group it
+3. **CHANGELOG.md**: what an operator, and a program that embeds the broker, notice. The pull
+   requests since the last release say it under "What changes, and why". Group it
    into added, changed, fixed and security. Write what happened to users, not what changed
    in the code. Breaking changes come first, with what to do.
 4. **Long evidence**: start `evidence` with `-f soak=320m`, and `fuzz` with `-f seconds=3600`.
