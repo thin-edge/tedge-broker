@@ -1,0 +1,26 @@
+name: macos
+
+# The unit tests on macOS. GitHub has few macOS runners: a job can wait long for one, and is
+# cancelled if there is none for a quarter of an hour. So no pull request depends on them;
+# targets.yml compiles the program and the tests for macOS on Linux.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit tests (macos-latest)
+    uses: ./.github/workflows/unit-tests.yml
+    with:
+      os: macos-latest

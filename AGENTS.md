@@ -57,7 +57,8 @@ it is missing. `GO_TEST_FLAGS="-run TestLeaf_" just conformance` runs a part. Ru
 at a time: some tests measure time, and fail on a busy machine.
 
 Power cuts, flash wear, soak and benchmarks need Linux: start the `evidence` workflow for
-your branch with `gh workflow run evidence.yml --ref <branch>`.
+your branch with `gh workflow run evidence.yml --ref <branch>`. The unit tests on macOS
+run after the merge (`macos.yml`), as there are too few runners.
 
 Every test uses free ports. **Never start a broker on 1883, 8883 or 4222**, and never stop
 processes that you did not start: the machine may run a real thin-edge.io.

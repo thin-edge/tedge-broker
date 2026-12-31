@@ -4,7 +4,7 @@ name: report
 
 on:
   workflow_run:
-    workflows: [ci, targets, conformance, evidence, fuzz, alignment]
+    workflows: [ci, targets, conformance, evidence, fuzz, alignment, macos]
     types: [completed]
 
 permissions:
@@ -27,8 +27,11 @@ jobs:
           NAME: ${{ github.event.workflow_run.name }}
           COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
+          failed=$(gh run view "$RUN" --json jobs --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or (.conclusion == "cancelled" and (.steps | length) > 0)) | "- \(.name)"')
+          # Cancelled before its first step: there was no runner, which is nothing to look into
+          [ -n "$failed" ] || exit 0
           case $NAME in
-            conformance) skill=fix-conformance ;;
+            conformance | macos) skill=fix-conformance ;;
             fuzz) skill=triage-fuzz-crash ;;
             alignment | ci) skill=update-dependencies ;;
             *) skill=check-performance ;;
@@ -36,7 +39,7 @@ jobs:
           {
             echo "[The scheduled run]($URL) of \`$NAME\` failed at $COMMIT, in:"
             echo
-            gh run view "$RUN" --json jobs --jq '.jobs[] | select(.conclusion == "failure") | "- \(.name)"'
+            echo "$failed"
             echo
             echo "The skill \`$skill\` is the likely one. If this is a way to attack a broker, continue in private: SECURITY.md."
           } > "$RUNNER_TEMP/text.md"
