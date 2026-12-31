@@ -39,6 +39,7 @@ until it lands, treat it as not supported.
 | Slow consumer handling | supported | a client with more than `max_pending` bytes waiting for it (by default a 64th of the RAM, 512 KiB to 16 MiB, nats-server 64 MiB; one message always fits), or 65,536 messages, is disconnected with `-ERR 'Slow Consumer'`; publishers are slowed down before that; tier `robust` |
 | `max_connections` | supported | for the clients of all listeners together; by default as many as the open file limit allows, less some for the broker's own files (nats-server: 65,536). NATS clients above it get `-ERR 'maximum connections exceeded'`; others are disconnected. A listener has at most 128 clients that have not logged in; more wait to be accepted; tier `robust` |
 | Malformed or hostile input | supported | the client gets nats-server's `-ERR` and loses only its own connection. A message to an invalid subject, such as `a..b`, is dropped, with an error for `pedantic` clients only (nats-server delivers it to `>` for others); one with a reply subject of the broker (`$JS.`, `_R_.` or `$MQTT.`) is refused; tier `robust`, and the fuzz targets below |
+| Reloading the configuration (`SIGHUP`, `nats-server --signal reload`) | not supported | logged; restart the broker instead |
 | Lame duck mode, `connect_urls` | not supported | single server; clients reconnect after a restart |
 | Monitoring endpoints (`/varz`, `/connz`, ...) | not supported | |
 | `$SYS` system account events | not supported | |
@@ -52,6 +53,7 @@ until it lands, treat it as not supported.
 | Client certificates (`verify`) | supported | tier `secure` |
 | Users from client certificates (`verify_and_map`) | supported | e-mail and DNS SANs, then the subject |
 | Users with plain text passwords, a single `token` | supported | tier `secure` |
+| OCSP | not supported | `ocsp` is logged and ignored, `ocsp_peer` refused at start |
 | `no_auth_user` | supported | |
 | Publish/subscribe permissions (allow/deny) | supported | a published subject is matched literally, also one with a `*` or `>` token; NATS: `-ERR 'Permissions Violation ...'`; MQTT: SUBACK 0x80, denied publishes dropped as mosquitto does |
 | bcrypt-hashed passwords and tokens | supported | `$2a$`, `$2b$`, `$2x$`, `$2y$`, as `nats server passwd` and `htpasswd -B` write them; NATS and MQTT; tier `auth` |
