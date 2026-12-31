@@ -44,14 +44,41 @@ conformance: nats-server
 reference KIND: nats-server
     tests/conformance/run.sh {{ KIND }} "{{ if KIND == "nats" { ".tools/nats-server" } else { "$(command -v mosquitto)" } }}"
 
-# Installs the nats-server that the tests are for into .tools, from its tagged module
-nats-server:
+# `just compare TestLeaf_Deny v2.15.3` runs them against that older nats-server too
+# Some conformance tests against nats-server and this broker: `just compare TestLeaf_Deny`
+compare TESTS *OLDER: nats-server
     #!/usr/bin/env bash
     set -euo pipefail
-    version=$(cat tests/nats-server-version)
-    if [ "$(.tools/nats-server --version 2> /dev/null)" != "nats-server: $version" ]; then
-        GOBIN="$PWD/.tools" go install "github.com/nats-io/nats-server/v2@$version"
+    cargo build --locked
+    brokers=()
+    for version in {{ OLDER }}; do
+        just nats-server "$version"
+        brokers+=("nats=.tools/$version/nats-server")
+    done
+    scripts/compare-brokers.sh "{{ TESTS }}" ${brokers[@]+"${brokers[@]}"} \
+        nats=.tools/nats-server tedge-broker=target/debug/tedge-broker
+
+# From its tagged module. Without a version it is the one that the tests are for
+# Installs a nats-server into .tools
+nats-server VERSION="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pinned=$(cat tests/nats-server-version)
+    version="{{ VERSION }}"
+    version=${version:-$pinned}
+    if [ ! -x ".tools/$version/nats-server" ]; then
+        GOBIN="$PWD/.tools/$version" go install "github.com/nats-io/nats-server/v2@$version"
     fi
+    ln -sfn "$pinned/nats-server" .tools/nats-server
+
+# With a file at the end, such as `parser.go`, it shows the change itself
+# What changed in the source of nats-server: `just upstream-diff v2.15.3 v2.15.4`
+upstream-diff OLD NEW *FILE:
+    scripts/upstream-diff.sh {{ OLD }} {{ NEW }} {{ FILE }}
+
+# Whether docs/upstream.md has a decision for every entry of a release; `--list` numbers them
+upstream-check VERSION *ARGS:
+    scripts/check-upstream.py {{ VERSION }} {{ ARGS }}
 
 # Tests that vanished or are skipped, compared with main
 guards BASE="origin/main":
