@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/thin-edge/tedge-broker/tests/bench/mqttraw"
 )
@@ -15,7 +16,12 @@ import (
 func main() {
 	addr := flag.String("mqtt", "", "address of the broker's MQTT listener")
 	n := flag.Int("msgs", 50_000, "messages per check")
+	limit := flag.Duration("timeout", 2*time.Minute, "how long all checks may take")
 	flag.Parse()
+	time.AfterFunc(*limit, func() {
+		fmt.Fprintf(os.Stderr, "not done after %v: the broker does not answer, or stopped to\n", *limit)
+		os.Exit(1)
+	})
 	for _, check := range []struct {
 		name       string
 		qos        byte

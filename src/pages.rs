@@ -45,7 +45,11 @@ mod linux {
     impl Mapping {
         /// Whether unmapping its pages is safe: a private mapping of the file,
         /// never writable, with no page of its own (copied on write), so that
-        /// every page is the file's, which the next access maps again
+        /// every page is the file's, which the next access maps again.
+        ///
+        /// QEMU reports 0 for all of a mapping when it runs a program of another
+        /// architecture, also for pages that the dynamic linker wrote to: without
+        /// them, the program hangs. So nothing resident means not known.
         pub(super) fn is_releasable(&self, exe: &str) -> bool {
             let perms = self.perms.as_bytes();
             self.path == exe
@@ -54,6 +58,7 @@ mod linux {
                 && perms[1] == b'-'
                 && perms[3] == b'p'
                 && self.anonymous_kib == 0
+                && self.rss_kib > 0
         }
     }
 
@@ -173,6 +178,20 @@ Anonymous:          1008 kB
             .collect();
         // Not the writable data, nor a read-only mapping holding copied pages
         assert_eq!(releasable, vec![("r--p", 1024), ("r-xp", 9564)]);
+    }
+
+    #[test]
+    fn nothing_is_released_where_the_pages_are_not_known() {
+        let as_qemu_reports: String = SMAPS
+            .lines()
+            .map(|line| match line.split_once(':') {
+                Some((key @ ("Rss" | "Anonymous"), _)) => format!("{key}: 0 kB\n"),
+                _ => format!("{line}\n"),
+            })
+            .collect();
+        let mappings = parse_smaps(&as_qemu_reports);
+        assert_eq!(mappings.len(), 5);
+        assert!(mappings.iter().all(|m| !m.is_releasable("/usr/bin/tedge")));
     }
 
     #[test]
