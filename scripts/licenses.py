@@ -4,10 +4,15 @@
     scripts/licenses.py <target>
 
 An archive of a release has them as THIRD-PARTY-LICENSES.txt, see scripts/package.py. They
-are read from the sources that the program is built from: the crates of Cargo.lock that are
-linked for the target, the standard library of the Rust version in use, and what zig
-adds to the program. It is an error if there is no text for one of them, or if deny.toml
-does not allow the license of a crate.
+are read from the sources that the program is built from: from the license files, and from
+the comments with a copyright, as some crates have licenses only there. These sources are
+
+- the crates of Cargo.lock that are linked for the target,
+- the standard library of the Rust version in use,
+- what zig adds to the program, of which only the license files are read.
+
+It is an error if there is no license file for one of them, or if deny.toml does not allow
+the license of a crate.
 """
 
 import html
@@ -22,7 +27,12 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TEXT = re.compile(r"(un)?licen[sc]e|copying|copyright|notice", re.I)
+TEXT = re.compile(r"(^|[-_.])((un)?licen[sc]es?|copying|copyright|notice|third.?party)(?![a-z])", re.I)
+# Sources with comments, and what a line of a comment starts with. Assembler is made from .pl
+SOURCES = {".rs", ".c", ".h", ".inl", ".S", ".asm", ".pl"}
+COMMENT = re.compile(r"\s*(//[/!]?|/\*+|\*+/?|[@;]|#(?!\w))")
+COPYRIGHT = re.compile(r"copyright\s*(\(c\)|[©ⓒ]|\d{4}|notice)|(\(c\)|[©ⓒ])\s*\d{4}", re.I)
+UNUSED = re.compile(r"tests?$|benches$|examples$|^stdarch-gen", re.I)
 LINE = "=" * 78
 
 
@@ -92,6 +102,7 @@ def standard_library(target):
     texts += [(str(path.relative_to(source)), read(path)) for path in own]
     if not any("compiler-builtins" in name for name, _ in texts):
         sys.exit(f"Found no license of compiler-builtins in {source}")
+    texts += [(str(path.relative_to(source)), text) for path, text in source_notices(source)]
     return [crate for crate in crates if crate["source"]], texts
 
 
@@ -99,10 +110,12 @@ def linker_parts(target):
     """What is linked in besides Rust, by its name: the C library, and the runtime of zig"""
     if "-apple-" in target and platform.system() == "Darwin":
         return {}  # Built without zig
-    library = Path(re.search(r'lib_dir"?\s*[=:]\s*"([^"]+)"', output("zig", "env")).group(1))
+    if not (found := re.search(r'lib_dir"?\s*[=:]\s*"([^"]+)"', output("zig", "env"))):
+        sys.exit("Found no lib_dir in the output of zig env")
+    library = Path(found.group(1))
     # The archive of zig has it next to lib, and Homebrew one level above
-    license = next(path for parent in library.parents[:2] if (path := parent / "LICENSE").is_file())
-    parts = {"compiler_rt of zig (MIT)": license}
+    beside = [parent / "LICENSE" for parent in library.parents[:2]]
+    parts = {"compiler_rt of zig (MIT)": next(filter(Path.is_file, beside), beside[0])}
     if "-linux-" in target:
         parts["libunwind of LLVM (Apache-2.0 WITH LLVM-exception)"] = library / "libunwind/LICENSE.TXT"
     if "-musl" in target:
@@ -116,7 +129,26 @@ def linker_parts(target):
 
 
 def license_files(directory):
-    return sorted(path for path in directory.rglob("*") if TEXT.match(path.name) and path.is_file())
+    paths = (path for path in directory.rglob("*") if path.is_file() and path.suffix not in SOURCES)
+    return sorted(path for path in paths if TEXT.search(path.name) or path.parent.name == "LICENSES")
+
+
+def source_notices(directory):
+    """The comments with a copyright: ring and others have licenses only there"""
+    for path in sorted(directory.rglob("*")):
+        folders = path.relative_to(directory).parts[:-1]
+        if path.suffix not in SOURCES or any(UNUSED.search(folder) or folder == "vendor" for folder in folders):
+            continue
+        comment, open_comment = [], False
+        for line in [*read(path).splitlines(), ""]:
+            if open_comment or COMMENT.match(line):
+                open_comment = "*/" not in line and (open_comment or line.lstrip().startswith("/*"))
+                comment.append(COMMENT.sub("", line, count=1).replace("*/", "").rstrip())
+                continue
+            text = "\n".join(comment).strip("\n")
+            if COPYRIGHT.search(text):
+                yield path, text
+            comment = []
 
 
 def title(target):
@@ -147,7 +179,7 @@ def report(target):
                 problems.append(f"{name} has no license text")
             if not is_allowed(crate["license"] or "", allowed):
                 problems.append(f"{name} has the license {crate['license']}, which deny.toml does not allow")
-            for path, text in files:
+            for path, text in [*files, *source_notices(directory)]:
                 add(f"{name}: {path.relative_to(directory)}", text)
             lines.append(f"  {name} ({crate['license']}) {crate['repository'] or ''}".rstrip())
         return lines
@@ -167,6 +199,7 @@ def report(target):
         title(target),
         "tedge-broker has the Apache License 2.0, see LICENSE.txt. The program also contains the",
         "code listed here. Their licenses and notices follow, each once, with those that have it.",
+        "Some are from the comments of source files, also of files that are not used on this target.",
     ]
     blocks = ["\n".join([LINE, *users[key], LINE, "", text, ""]) for key, text in texts.items()]
     return "\n".join([*head, "", *listed, "", *blocks])

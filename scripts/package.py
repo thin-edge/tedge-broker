@@ -74,7 +74,7 @@ def check(directory):
             with tarfile.open(fileobj=io.BytesIO(content)) as tar:
                 entries = {entry.name.rpartition("/")[2]: entry for entry in tar}
                 names = set(tar.getnames())
-                texts = tar.extractfile(entries[LICENSES]).read().decode() if LICENSES in entries else ""
+                texts = tar.extractfile(entries[LICENSES]).read().decode(errors="replace") if LICENSES in entries else ""
         except (tarfile.TarError, OSError, EOFError) as err:
             problems.append(f"{archive} cannot be read: {str(err).partition(':')[0]}")
             continue
@@ -86,8 +86,8 @@ def check(directory):
             problems.append(f"{archive} has empty files: {empty}")
         elif not entries[PROGRAM].mode & 0o111:
             problems.append(f"The program in {archive} is not executable")
-        elif not texts.startswith(licenses.title(expected[archive])):
-            problems.append(f"{LICENSES} in {archive} is not for {expected[archive]}")
+        elif not texts.startswith(licenses.title(expected[archive])) or "\nRust standard library:" not in texts:
+            problems.append(f"{LICENSES} in {archive} is not complete, or not for {expected[archive]}")
 
     for problem in problems:
         print(f"- {problem}", file=sys.stderr)
