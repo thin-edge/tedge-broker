@@ -288,6 +288,31 @@ fn messages_in_flight_keep_their_ack_wait_over_a_restart() {
 }
 
 #[test]
+fn a_damaged_delivery_count_does_not_stop_the_broker() {
+    let mut t = TestEngine::new();
+    stream(&mut t, json!({"name": "S", "subjects": ["s"]}));
+    durable(&mut t, "S", "c", json!({"ack_wait": 20_000_000}));
+    for i in 1..=2 {
+        t.publish("s", None, &i.to_string());
+    }
+    t.fetch("S", "c", 2);
+    t.restart();
+    t.crash_and(|dir| {
+        let file = dir.join("S/consumers/c.json");
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["state"]["pending"], json!({"1": 1, "2": 1}));
+        saved["state"]["pending"]["1"] = json!(u32::MAX);
+        std::fs::write(&file, saved.to_string()).unwrap();
+    });
+    // More than once: the count is written back in between
+    for _ in 0..2 {
+        t.run_for(Duration::from_millis(30));
+        assert_eq!(payloads(&t.fetch("S", "c", 2)), vec!["1", "2"]);
+        t.restart();
+    }
+}
+
+#[test]
 fn an_ephemeral_consumer_goes_on_after_a_clean_restart_but_not_after_a_crash() {
     let mut t = TestEngine::new();
     stream(&mut t, json!({"name": "S", "subjects": ["s"]}));

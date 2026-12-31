@@ -931,7 +931,10 @@ impl Consumer {
         // Every delivery takes a consumer sequence, a redelivery too.
         let dseq = self.dseq.saturating_add(1);
         let count = match source {
-            Source::Redelivery => self.state.pending.get(&msg.seq).copied().unwrap_or(0) + 1,
+            Source::Redelivery => {
+                let before = self.state.pending.get(&msg.seq).copied().unwrap_or(0);
+                before.saturating_add(1)
+            }
             Source::Initial | Source::New => 1,
         };
         let pending_after = match source {
