@@ -271,6 +271,80 @@ impl StreamStore {
     }
 }
 
+/// A file that is away for now stands in for one that cannot be opened for now,
+/// as with too many open files
+fn while_away<T>(path: &Utf8Path, then: impl FnOnce() -> T) -> T {
+    let away = Utf8PathBuf::from(format!("{path}.away"));
+    std::fs::rename(path, &away).unwrap();
+    let result = then();
+    std::fs::rename(&away, path).unwrap();
+    result
+}
+
+#[test]
+fn the_limits_do_not_remove_more_if_a_segment_cannot_be_read_for_now() {
+    let t = TestStore::new();
+    let mut config = StoreConfig {
+        segment_size: 2_000,
+        ..StoreConfig::default()
+    };
+    let mut store = t.open(config.clone());
+    for _ in 0..100 {
+        append(&mut store, "s", "a message of one size");
+    }
+    let (first, bytes) = (store.segments[0].path.clone(), store.state().bytes);
+    drop(store);
+    // Records of the same message differ by a byte now and then
+    config.max_bytes = Some(bytes + 10);
+    // Again, so that nothing of the segment is in memory
+    let mut store = t.open(config.clone());
+    while_away(&first, || {
+        append(&mut store, "s", "a message of one size");
+        append(&mut store, "s", "a message of one size");
+    });
+    assert_eq!(store.state().first_seq, 3);
+    drop(store);
+    assert_eq!(t.open(config).state().first_seq, 3);
+}
+
+#[test]
+fn deleted_messages_do_not_come_back_if_a_segment_cannot_be_read_for_now() {
+    let t = TestStore::new();
+    let config = StoreConfig {
+        segment_size: 200,
+        ..StoreConfig::default()
+    };
+    let mut store = t.open(config.clone());
+    while store.segments.len() < 2 {
+        append(&mut store, "s", "a message");
+    }
+    // Its delete record is in the second segment
+    store.delete(2).unwrap();
+    while store.segments.len() < 3 {
+        append(&mut store, "s", "a message");
+    }
+    let (second, path) = (store.segments[1].first_seq, store.segments[1].path.clone());
+    let third = store.segments[2].first_seq;
+    drop(store);
+    let mut store = t.open(config.clone());
+    while_away(&path, || {
+        for seq in second..third {
+            store.delete(seq).unwrap();
+        }
+    });
+    store.sync().unwrap();
+    drop(store);
+    // Twice, as the first start gets rid of the segment
+    for _ in 0..2 {
+        let mut store = t.open(config.clone());
+        assert!(store.get(2).unwrap().is_none());
+        assert!(store.get(1).unwrap().is_some());
+        append(&mut store, "s", "one more");
+        store.sync().unwrap();
+        assert!(!path.exists());
+    }
+}
+
 #[test]
 fn a_failed_write_leaves_no_trace_in_the_file() {
     let t = TestStore::new();

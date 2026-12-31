@@ -1478,8 +1478,7 @@ impl StreamStore {
                 debug!("Keeping an empty segment for now: {e}");
                 return false;
             }
-            self.retire(i);
-            return true;
+            return self.retire(i);
         }
         let (live, len) = (segment.live, segment.len);
         let sparse = live <= segment.compact_at
@@ -1499,9 +1498,24 @@ impl StreamStore {
         false
     }
 
-    /// Takes a segment without messages out of the store. The delete records
-    /// in it that are still needed move to the active segment.
-    fn retire(&mut self, i: usize) {
+    /// Takes a segment without messages out of the store, and returns whether it
+    /// did. The delete records in it that are still needed move to the active
+    /// segment.
+    fn retire(&mut self, i: usize) -> bool {
+        let deletes = match scan_segment(&self.segments[i].path, false, false) {
+            Ok(scan) => scan.tombstones,
+            Err(StoreError::Io { source, .. }) if !is_unreadable(&source) => {
+                // Such as too many open files. Removing it now would bring back
+                // the messages it has the delete records of. The next start
+                // tries again.
+                debug!("Keeping an empty segment for now: {source}");
+                return false;
+            }
+            Err(e) => {
+                warn!("Some deleted messages may come back after a restart: {e}");
+                Vec::new()
+            }
+        };
         let segment = self.segments.remove(i);
         let last_seq = segment.next_seq - 1;
         self.cached.retain(|s| *s != segment.first_seq);
@@ -1517,18 +1531,14 @@ impl StreamStore {
             self.deleted.remove_range(segment.first_seq, last_seq);
             self.skipped.remove_range(segment.first_seq, last_seq);
         }
-        match scan_segment(&segment.path, false, false) {
-            Ok(scan) => {
-                self.cover_front(&scan.tombstones);
-                for seq in scan.tombstones {
-                    if self.needs_delete_record(seq) {
-                        self.write_delete(seq);
-                    }
-                }
-                self.dirty = true;
+        self.cover_front(&deletes);
+        for seq in deletes {
+            if self.needs_delete_record(seq) {
+                self.write_delete(seq);
             }
-            Err(e) => warn!("Some deleted messages may come back after a restart: {e}"),
         }
+        self.dirty = true;
+        true
     }
 
     /// Notes where the messages start if that replaces some of the delete
