@@ -747,6 +747,44 @@ func TestJSParity_OverlapAndExpectedSequence(t *testing.T) {
 	}
 }
 
+// The account info counts what the streams of the account reserve with
+// max_bytes, from their creation to their deletion.
+func TestJSParity_ReservedStorage(t *testing.T) {
+	requireTier(t, "js-parity")
+	nc := connectNATS(t)
+	js, ctx := newJS(t, nc)
+	reserved := func() int64 {
+		t.Helper()
+		info, err := js.AccountInfo(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int64(info.ReservedStore)
+	}
+	before := reserved()
+	expect := func(when string, want int64) {
+		t.Helper()
+		if got := reserved() - before; got != want {
+			t.Errorf("%s: %d bytes reserved, want %d", when, got, want)
+		}
+	}
+	unlimited := uniq("RSU")
+	createStream(t, js, ctx, jetstream.StreamConfig{Name: unlimited})
+	expect("a stream without max_bytes", 0)
+	cfg := jetstream.StreamConfig{Name: uniq("RSL"), MaxBytes: 1 << 20}
+	createStream(t, js, ctx, cfg)
+	expect("a stream with max_bytes", 1<<20)
+	cfg.MaxBytes = 3 << 20
+	if _, err := js.UpdateStream(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	expect("max_bytes raised by an update", 3<<20)
+	if err := js.DeleteStream(ctx, cfg.Name); err != nil {
+		t.Fatal(err)
+	}
+	expect("the stream deleted", 0)
+}
+
 // The filter of a source has to be a valid subject, when the stream is
 // created and when it is updated.
 func TestJSParity_SourceFiltersAreChecked(t *testing.T) {

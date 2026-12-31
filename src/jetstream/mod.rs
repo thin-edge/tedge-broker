@@ -902,11 +902,16 @@ impl Engine {
     fn account_info(&self) -> Value {
         let storage: u64 = self.streams.values().map(|s| s.store.state().bytes).sum();
         let consumers: usize = self.streams.values().map(|s| s.consumers.len()).sum();
+        // A stream without a limit, -1, reserves nothing
+        let reserved = self
+            .streams
+            .values()
+            .fold(0i64, |sum, s| sum.saturating_add(s.config.max_bytes.max(0)));
         json!({
             "memory": 0,
             "storage": storage,
             "reserved_memory": 0,
-            "reserved_storage": 0,
+            "reserved_storage": reserved,
             "streams": self.streams.len(),
             "consumers": consumers,
             "limits": {
