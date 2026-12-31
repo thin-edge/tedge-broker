@@ -159,6 +159,9 @@ const PUBREL: u8 = 0x62;
 const PUBCOMP: u8 = 0x70;
 const PINGREQ: [u8; 2] = [0xc0, 0];
 
+/// Longer than anything takes, but for a broker that does not answer at all
+const SLOWEST: Duration = Duration::from_secs(300);
+
 impl Client {
     fn open(mqtt: &Arc<Mqtt>) -> Client {
         Client::open_with_task(mqtt).0
@@ -215,7 +218,7 @@ impl Client {
 
     /// The next packet, or `None` once the connection is closed
     async fn read(&mut self) -> Option<(u8, Vec<u8>)> {
-        self.read_within(Duration::from_secs(300))
+        self.read_within(SLOWEST)
             .await
             .expect("timed out waiting for a packet")
     }
@@ -246,12 +249,24 @@ impl Client {
     }
 
     /// Everything until nothing arrives for a while, or the connection is closed
+    ///
+    /// Asks for a PINGRESP first: the broker has then handled what was sent to it, however
+    /// slow the machine is, and only what it does on its own is left to wait for.
     async fn packets(&mut self) -> Vec<(u8, Vec<u8>)> {
+        const QUIET: Duration = Duration::from_millis(200);
+        let asked = timeout(QUIET, self.stream.write_all(&PINGREQ)).await;
+        let mut answered = !matches!(asked, Ok(Ok(())));
         let mut packets = Vec::new();
-        while let Ok(Some(packet)) = self.read_within(Duration::from_millis(200)).await {
-            packets.push(packet);
+        loop {
+            let wait = if answered { QUIET } else { SLOWEST };
+            match self.read_within(wait).await {
+                Ok(Some((0xd0, _))) => answered = true,
+                Ok(Some(packet)) => packets.push(packet),
+                Ok(None) => return packets,
+                Err(()) if answered => return packets,
+                Err(()) => panic!("no answer to a PINGREQ"),
+            }
         }
-        packets
     }
 
     /// The messages among them
@@ -381,8 +396,13 @@ async fn a_publisher_that_is_held_up_still_gets_messages_and_can_reconnect() {
 
     let mut other = Client::connect(&mqtt, "other").await;
     other.publish("news", "hello").await;
+    let news = publisher.read().await.expect("closed");
+    assert_eq!(message(&news).unwrap().payload, "hello");
     // Not its PUBACK, as the message is not queued yet
-    assert_eq!(publisher.payloads().await, ["hello"]);
+    assert!(publisher
+        .read_within(Duration::from_millis(200))
+        .await
+        .is_err());
 
     Client::connect(&mqtt, "publisher").await;
     assert!(started.elapsed() < Duration::from_secs(2));
