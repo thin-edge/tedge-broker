@@ -373,6 +373,133 @@ fn a_message_that_cannot_be_read_does_not_keep_those_of_a_deleted_consumer() {
 }
 
 #[test]
+fn an_interest_stream_keeps_what_was_given_up_until_somebody_takes_it() {
+    for ack_policy in ["explicit", "all"] {
+        let mut t = TestEngine::new();
+        stream(
+            &mut t,
+            json!({"name": "S", "subjects": ["s"], "retention": "interest"}),
+        );
+        let config = json!({"ack_policy": ack_policy, "ack_wait": 5_000_000, "max_deliver": 1});
+        durable(&mut t, "S", "c", config);
+        for i in 1..=5 {
+            t.publish("s", None, &i.to_string());
+        }
+        let got = t.fetch("S", "c", 5);
+        t.run_for(Duration::from_millis(20));
+        assert_eq!(t.consumer("S", "c")["num_ack_pending"], 0);
+        t.restart();
+        assert_eq!(t.messages("S"), 5, "{ack_policy}: after a restart");
+        t.engine.tick();
+        t.crash_and(|_| {});
+        assert_eq!(t.messages("S"), 5, "{ack_policy}: after a crash");
+        assert!(t.fetch("S", "c", 5).is_empty());
+
+        // An ack may still come, late as it is
+        t.send(&got[3].1, None, None, "+ACK");
+        let left = if ack_policy == "all" { 1 } else { 4 };
+        assert_eq!(t.messages("S"), left, "{ack_policy}: after a late ack");
+        t.restart();
+        assert_eq!(t.messages("S"), left, "{ack_policy}: after that");
+        t.request("STREAM.PURGE.S", Value::Null);
+        assert_eq!(t.messages("S"), 0);
+        let given_up = &t.engine.streams["S"].consumers["c"].given_up();
+        assert!(given_up.is_empty(), "{given_up:?}");
+    }
+}
+
+/// Publishes messages of which every second one is acknowledged, and gives up
+/// the others; returns the acks of those
+fn give_up_every_second(t: &mut TestEngine, limits: Value, msgs: usize) -> Vec<String> {
+    let mut config = json!({"name": "S", "subjects": ["s"]});
+    for (key, value) in limits.as_object().unwrap() {
+        config[key] = value.clone();
+    }
+    stream(t, config);
+    let config = json!({"ack_wait": 1_000_000, "max_deliver": 1, "max_ack_pending": 10_000});
+    durable(t, "S", "c", config);
+    for i in 0..msgs {
+        t.publish("s", None, &i.to_string());
+    }
+    let mut late = Vec::new();
+    for (i, (_, ack)) in t.fetch("S", "c", msgs as u64).into_iter().enumerate() {
+        match i % 2 {
+            0 => t.send(&ack, None, None, "+ACK"),
+            _ => late.push(ack),
+        }
+    }
+    t.run_for(Duration::from_millis(20));
+    late
+}
+
+fn given_up(t: &TestEngine) -> Vec<(u64, u64)> {
+    t.engine.streams["S"].consumers["c"].given_up()
+}
+
+#[test]
+fn what_was_given_up_takes_little_room() {
+    let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+    give_up_every_second(&mut t, json!({"retention": "interest"}), 2200);
+    assert_eq!(given_up(&t).len(), 1000);
+    assert_eq!(given_up(&t).last(), Some(&(2200, 2200)));
+    t.restart();
+    // None is lost
+    assert!(t.messages("S") >= 1100);
+}
+
+#[test]
+fn what_was_given_up_is_forgotten_when_the_limits_remove_it() {
+    let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+    let limits = json!({"retention": "interest", "max_msgs": 100});
+    give_up_every_second(&mut t, limits, 100);
+    assert_eq!(given_up(&t).len(), 50);
+    for i in 0..95 {
+        t.publish("s", None, &i.to_string());
+    }
+    let first = t.store("S").state().first_seq;
+    assert!(given_up(&t)[0].0 >= first, "{:?}, {first}", given_up(&t));
+    assert_eq!(given_up(&t).len(), 5);
+}
+
+#[test]
+fn what_was_given_up_is_not_kept_where_nobody_asks_for_it() {
+    for retention in ["limits", "workqueue"] {
+        let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+        let late = give_up_every_second(&mut t, json!({"retention": retention}), 100);
+        assert!(given_up(&t).is_empty(), "{retention}");
+        // A late ack still counts
+        let before = t.messages("S");
+        t.send(&late[0], None, None, "+ACK");
+        let removed = u64::from(retention == "workqueue");
+        assert_eq!(t.messages("S"), before - removed, "{retention}");
+    }
+}
+
+#[test]
+fn late_acks_do_not_take_more_room_and_remove_their_messages() {
+    let mut t = TestEngine::with_sync_interval(Duration::from_secs(60));
+    stream(
+        &mut t,
+        json!({"name": "S", "subjects": ["s"], "retention": "interest"}),
+    );
+    let config = json!({"ack_wait": 1_000_000, "max_deliver": 1, "max_ack_pending": 10_000});
+    durable(&mut t, "S", "c", config);
+    for i in 0..2400 {
+        t.publish("s", None, &i.to_string());
+    }
+    let acks = t.fetch("S", "c", 2400);
+    t.run_for(Duration::from_millis(20));
+    assert_eq!(given_up(&t), [(1, 2400)]);
+    for (_, ack) in acks.iter().step_by(2) {
+        t.send(ack, None, None, "+ACK");
+    }
+    assert_eq!(t.messages("S"), 1200);
+    t.engine.tick();
+    assert!(given_up(&t).len() <= 1000);
+    assert_eq!(t.messages("S"), 1200);
+}
+
+#[test]
 fn an_ack_is_confirmed_only_once_it_is_saved() {
     let mut t = TestEngine::new();
     stream(&mut t, json!({"name": "S", "subjects": ["s"]}));

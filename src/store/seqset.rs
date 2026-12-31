@@ -115,17 +115,29 @@ impl SeqSet {
         self.ranges.keys().next().copied()
     }
 
+    /// Joins ranges until there are at most `max`, from the first one on: the
+    /// set has the sequences between them too then
+    pub fn limit_ranges(&mut self, max: usize) {
+        while self.ranges.len() > max.max(1) {
+            let mut ends = self.ranges.iter();
+            let (Some((first, _)), Some((_, last))) = (ends.next(), ends.next()) else {
+                return;
+            };
+            self.insert_range(*first, *last);
+        }
+    }
+
+    /// The first and the last sequence of each range
+    pub fn ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.ranges.iter().map(|(first, last)| (*first, *last))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.ranges.clear();
-    }
-
-    #[cfg(test)]
-    pub fn ranges(&self) -> usize {
-        self.ranges.len()
     }
 }
 
@@ -168,6 +180,20 @@ mod tests {
             assert!(start <= end && last.is_none_or(|l| l + 1 < *start));
             last = Some(*end);
         }
+    }
+
+    #[test]
+    fn more_ranges_than_allowed_are_joined_from_the_first_one_on() {
+        let mut set = SeqSet::default();
+        for seq in [2, 4, 5, 9, 20] {
+            set.insert(seq);
+        }
+        set.limit_ranges(4);
+        assert_eq!(set.ranges().count(), 4);
+        set.limit_ranges(2);
+        assert_eq!(set.ranges().collect::<Vec<_>>(), [(2, 9), (20, 20)]);
+        set.limit_ranges(0);
+        assert_eq!(set.ranges().collect::<Vec<_>>(), [(2, 20)]);
     }
 
     #[test]

@@ -14,7 +14,7 @@ The tests run against the version in `tests/nats-server-version`.
 
 ## 2.15.4
 
-The [release notes](https://github.com/nats-io/nats-server/releases/tag/v2.15.4) have 89 entries: 8 applies, 11 covered, 21 not affected, 2 open, 47 out of scope.
+The [release notes](https://github.com/nats-io/nats-server/releases/tag/v2.15.4) have 89 entries: 9 applies, 11 covered, 21 not affected, 1 open, 47 out of scope.
 "No." is the place of an entry in the notes, counted from the Go version at the top without the
 points below an entry, as some pull requests have several entries and some entries name none.
 
@@ -42,7 +42,7 @@ points below an entry, as some pull requests have several entries and some entri
 | 40 | Interest outside the filter, and messages left in work queues ([#8890](https://github.com/nats-io/nats-server/pull/8890)) | applies | The interest was right (`TestJSParity_InterestOutsideTheFilterOfAConsumer`). A message that the disk did not let the broker remove stayed for good; `consumed_messages_are_removed_once_the_disk_allows_it_again` and the tests after it. Messages that an earlier version left behind are not cleaned up: issue to be opened |
 | 43 | Races between consumer stores and stream updates ([#8901](https://github.com/nats-io/nats-server/pull/8901)) | not affected | One thread |
 | 47 | A deleted message acknowledges earlier ones with `AckAll` ([#8659](https://github.com/nats-io/nats-server/pull/8659)) | covered | `TestJSParity_RemovedMessagesAcknowledgeNoOthers` |
-| 48 | The last delivery stays pending until the next pull ([#8918](https://github.com/nats-io/nats-server/pull/8918)) | open | The same here. It needs more than the timer: the broker has to remember such messages, or an interest stream removes them. In a change of its own. The advisory is not supported |
+| 48 | The last delivery stays pending until the next pull ([#8918](https://github.com/nats-io/nats-server/pull/8918)) | applies | The same here; `TestJSParity_LastDeliveryIsNotAcknowledged`. And an interest stream removed such a message once the consumer had asked for messages again, though nobody took it; `TestJSParity_InterestKeepsWhatNobodyAcknowledged`. The advisory is not supported |
 | 49 | First and last sequence after truncation and with filters ([#8919](https://github.com/nats-io/nats-server/pull/8919)) | not affected | Of their two stores, which disagreed; there is one here, and it has no truncation |
 | 51 | Empty blocks and the state per subject after compaction ([#8920](https://github.com/nats-io/nats-server/pull/8920)) | covered | `compaction_never_changes_what_is_stored` |
 | 52 | Consumer state changed while it is written is lost ([#8920](https://github.com/nats-io/nats-server/pull/8920)) | not affected | Changes after the state was taken for writing count as unsaved again |
