@@ -30,7 +30,6 @@ use crate::protocol::Message;
 use crate::protocol::Parser;
 use crate::protocol::ProtocolError;
 use crate::protocol::MAX_CONTROL_LINE;
-use crate::protocol::MAX_JWT_CONNECT_LINE;
 use crate::protocol::NO_RESPONDERS_HEADER;
 use crate::security::certificate_identities;
 use crate::security::expired;
@@ -1732,7 +1731,8 @@ impl Connection {
         let parser = Parser {
             max_payload: self.broker.config.max_payload,
             max_connect: match self.auth.operator_mode() {
-                true => MAX_JWT_CONNECT_LINE,
+                // JWTs list the permissions of the user
+                true => self.broker.limits.connect,
                 false => MAX_CONTROL_LINE,
             },
         };
@@ -1884,8 +1884,11 @@ impl Connection {
             match op {
                 ClientOp::Connect(mut options) => {
                     self.authenticate(&options).await?;
-                    // May be long, and is not needed any more
+                    // May be long, and are not needed any more
                     options.jwt = None;
+                    options.sig = None;
+                    options.pass = None;
+                    options.auth_token = None;
                     self.client.echo.store(options.echo, Ordering::Relaxed);
                     if let Some(name) = &options.name {
                         debug!("Client {} is {name:?}", self.client.id);
@@ -2018,11 +2021,13 @@ impl Connection {
                 info!(
                     "Client {} failed to authenticate as {:?}",
                     self.client.id,
-                    options
-                        .user
-                        .as_deref()
-                        .or(options.nkey.as_deref())
-                        .unwrap_or_default()
+                    crate::mqtt::brief(
+                        options
+                            .user
+                            .as_deref()
+                            .or(options.nkey.as_deref())
+                            .unwrap_or_default()
+                    )
                 );
                 Err(ConnectionError::Authorization)
             }

@@ -2489,7 +2489,7 @@ fn may_receive(user: &Option<Arc<User>>, topic: &[u8]) -> bool {
 }
 
 /// The start of a name that a client chose, which can be 64 KiB long, for the log
-fn brief(name: &str) -> &str {
+pub(crate) fn brief(name: &str) -> &str {
     name.char_indices()
         .nth(100)
         .map_or(name, |(end, _)| &name[..end])

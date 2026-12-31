@@ -12,10 +12,6 @@ use serde::Deserialize;
 /// Longest control line (everything before a payload) a client may send
 pub(crate) const MAX_CONTROL_LINE: usize = 4096;
 
-/// Longest `CONNECT` where users log in with JWTs, which list their
-/// permissions: as nats-server's `max_connect_line` in operator mode
-pub(crate) const MAX_JWT_CONNECT_LINE: usize = 64 * 1024;
-
 /// Most room made up front for a message that is still arriving: the size
 /// is the client's claim, so the buffer grows with the bytes that do arrive
 pub(crate) const MAX_PREALLOCATE: usize = 64 * 1024;
