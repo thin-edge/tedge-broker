@@ -1,0 +1,47 @@
+name: unit-tests
+
+# The unit tests on one platform, for ci.yml and macos.yml
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The runner
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install # of rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - run: cargo nextest run --locked --no-fail-fast
+      - run: cargo test --locked --doc
+      - name: As thin-edge.io embeds it
+        run: cargo test --locked --no-default-features --test embedded
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
+      - name: Smoke test
+        shell: bash
+        run: |
+          cargo build --locked
+          (cd tests/bench && go build -o ../../smoke.exe ./cmd/smoke)
+          printf 'listen: 127.0.0.1:24222\njetstream { store_dir: "smoke-store" }\nmqtt { listen: 127.0.0.1:21883 }\n' > smoke.conf
+          target/debug/tedge-broker -c smoke.conf > smoke.log 2>&1 &
+          sleep 3
+          ./smoke.exe -mqtt 127.0.0.1:21883 || { cat smoke.log; exit 1; }

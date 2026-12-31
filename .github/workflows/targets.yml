@@ -67,8 +67,8 @@ jobs:
         run: scripts/run-in-container.sh ${{ matrix.platform }} ${{ matrix.system }} target/${{ matrix.gnu }}/release/tedge-broker "$RUNNER_TEMP/smoke"
 
   macos:
-    # On Linux, as in thin-edge.io: there are few macOS runners. The unit tests in ci.yml
-    # run on macOS
+    # On Linux, as in thin-edge.io: there are few macOS runners. The unit tests run in
+    # macos.yml
     name: macOS
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -85,6 +85,10 @@ jobs:
         with:
           tool: cargo-zigbuild
       - run: scripts/build-release.sh aarch64-apple-darwin x86_64-apple-darwin
+      - name: Compile the tests
+        env:
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: -L framework=${{ github.workspace }}/scripts/macos-frameworks
+        run: cargo zigbuild --locked --tests --target aarch64-apple-darwin
       - uses: actions/upload-artifact@v7
         with:
           name: tedge-broker-macos
