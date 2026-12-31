@@ -13,7 +13,7 @@ What clients can expect from `tedge-broker` compared with
 | Reference nats-server | behaviour is tested against nats-server **2.15.3**, and weekly against the latest release |
 | MQTT | **5.0** (protocol level 5), **3.1.1** (level 4) and **3.1** (level 3), on the same listeners and sessions |
 | Reference MQTT broker | mosquitto from Ubuntu 24.04 (2.0.x) for MQTT 3.1.1 and MQTT 5 behaviour (nats-server has no MQTT 5); nats-server for the MQTT/NATS mapping |
-| Configuration | a subset of the nats-server configuration file format, or `tedge.toml` (see README.md); the case of keys does not matter; keys that are not read are logged and ignored, except those that restrict what clients may do (such as `auth_callout`, or a misspelled key in `authorization`, `permissions` or `tls`): with one of these the broker does not start. `include` and `$VARIABLES` are refused too; `max_payload`, `max_pending` and `max_connections` take units (`64K`, `16MB`) |
+| Configuration | a subset of the nats-server configuration file format, see [docs/configuration.md](docs/configuration.md); the case of keys does not matter; keys that are not read are logged and ignored, except those that restrict what clients may do (such as `auth_callout`, or a misspelled key in `authorization`, `permissions` or `tls`): with one of these the broker does not start. `include` and `$VARIABLES` are refused too; `max_payload`, `max_pending` and `max_connections` take units (`64K`, `16MB`) |
 | Clients | tested with the official clients: nats.go (and so the `nats` CLI), Eclipse Paho Go (MQTT 3.1.1) and Eclipse paho.golang (MQTT 5); other official NATS clients choose the same API variants from the reported server version |
 
 The server version tells client libraries which API variants they can use, so
@@ -21,7 +21,7 @@ tedge-broker reports the oldest nats-server version whose client-visible
 behaviour it covers, not the version it is tested against.
 
 "Supported" below means the feature has black-box tests in
-`tests/broker-conformance` that pass against the reference broker and against
+`tests/conformance` that pass against the reference broker and against
 tedge-broker. "Partial" lists what is missing. "In progress" is being added now;
 until it lands, treat it as not supported.
 
@@ -119,14 +119,14 @@ until it lands, treat it as not supported.
 | MQTT and NATS sharing one namespace (`a/b` = `a.b`) | supported | mapping as nats-server; tier `interop` |
 | Streams storing MQTT publishes, PUBACK after storage | supported | tier `interop`, `mqtt-restart` |
 | Maximum packet size | supported | 256 MiB, as mosquitto, on a device with 2 GiB of RAM, and an eighth of the RAM with less; with a smaller `max_payload` the limit is `max_payload` + 64 KiB, sent to MQTT 5 clients in CONNACK. Messages larger than an MQTT 5 client's own Maximum Packet Size are not sent to it; tier `mqtt5` |
-| External listener for child devices (`mqtt.external.*` in tedge.toml), `bind.interface` | supported | bound to an address of the interface when the broker starts, as mosquitto's `bind_interface`; a `bind.address` that is not one of them is refused, as in mosquitto. One address is used (IPv4 first) where mosquitto opens one per address family. If the address or port of `mqtt.external.*` cannot be used, the broker starts and tries again, where mosquitto exits; tier `external-listener` |
+| More MQTT listeners (`mqtt { listeners: [...] }`), with `interface` | supported | bound to an address of the interface when the broker starts, as mosquitto's `bind_interface`; a `host` that is not one of them is refused, as in mosquitto. One address is used (IPv4 first) where mosquitto opens one per address family. If the address cannot be used, the broker exits as mosquitto does, or starts and tries again with `wait: true`; tier `external-listener` |
 | Topics with spaces | supported | as in mosquitto (nats-server refuses them); NATS clients see them escaped, `my topic` as `my/%20topic`; tier `mqtt`. Control characters such as tabs are refused, as in mosquitto |
 | Client ids and user names with control characters | refused | as in mosquitto: CONNACK 0x85 and 0x86 (2 and 4 for MQTT 3.1.1) |
 | Topics and filters with many levels | supported | up to 200 level separators (`/`), as mosquitto: a client that publishes on a deeper topic is disconnected. A deeper filter gets a failure in the SUBACK, where mosquitto disconnects. NATS subjects have at most 256 tokens, where nats-server has no limit; tier `mqtt-robust` |
 | Topics that start with `$` | supported | not matched by filters that start with a wildcard |
 | Subjects of NATS clients that are no valid MQTT topic (with `+`, `#` or control characters, or not UTF-8) | not sent | an MQTT client would have to disconnect |
 | Topic levels `*` or `>` | not supported | refused, as in nats-server, since they are NATS wildcards |
-| MQTT over websockets | supported | on the NATS `websocket` listener (`/mqtt`, as nats-server), or on its own listener for any path with subprotocol `mqtt` or `mqttv3.1`, as mosquitto (`mqtt { websocket { } }`, or `broker.mqtt.websocket.*` in tedge.toml); ws and wss. Clients log in with the MQTT listener's users and passwords; a client certificate is never mapped to a user, even with `mqtt.tls` `verify_and_map`, where nats-server maps it whichever CA signed it. Tier `websocket` |
+| MQTT over websockets | supported | on the NATS `websocket` listener (`/mqtt`, as nats-server), or on its own listener for any path with subprotocol `mqtt` or `mqttv3.1`, as mosquitto (`mqtt { websocket { } }`); ws and wss. Clients log in with the MQTT listener's users and passwords; a client certificate is never mapped to a user, even with `mqtt.tls` `verify_and_map`, where nats-server maps it whichever CA signed it. Tier `websocket` |
 | mosquitto password files (`password_file`) | supported | in an `authorization` block, e.g. `mqtt { authorization { password_file: ... } }`; `$7$` (PBKDF2-SHA512) and `$6$` hashes from `mosquitto_passwd`, and bcrypt; `argon2id` is refused at start; tier `mqtt-passwd` |
 | MQTT 5 | supported | tier `mqtt5`, against mosquitto; the rows below |
 | MQTT 5 properties: user properties, content type, payload format indicator, response topic, correlation data | supported | passed on unchanged, also through retained messages and session queues, across a restart and a crash |
@@ -152,8 +152,8 @@ until it lands, treat it as not supported.
 | Feature | Status | Notes |
 |---|---|---|
 | Single server | supported | |
-| Leaf node remotes | partial (tier `leaf`) | `leafnodes { remotes: [...] }` or `broker.leaf.*` in tedge.toml: interest in both directions (NATS and MQTT subscribers), queue groups across both sides (local members first), headers, request/reply, `deny_imports`/`deny_exports`, reconnect (`leafnodes.reconnect`, 1s), TLS with client certificates (`tls`, `handshake_first`), user/password or token in the URL, credentials files (JWT + nkey), the permissions the hub gives a limited leaf user (INFO `import`/`export`: subscriptions and messages outside them are not sent, as nats-server does), and nats-server's 10s write deadline (a hub that takes no data for 10s is dropped as a slow consumer). At most 8 MiB of messages wait for a hub; beyond that, messages for it are dropped with a warning (nats-server does not bound it). Missing: queue-specific permission entries (`"subject queue"`), compression (sent as `compression: off`), websocket remotes, a remote `account` setting: remotes always serve the home account (the one with JetStream and MQTT, `$G` without `accounts`), so subscribers and publishers of other accounts are not seen by the hub, the `$LDS` loop-detection subject, and the hub's discovered `leafnode_urls`. Local streams do not announce their subjects, so a message published on the hub is stored by a leaf stream only if a client of the leaf also subscribes to it |
-| JetStream domain | supported (tier `leaf`) | `jetstream { domain }` or `broker.leaf.jetstream_domain`: the hub reaches the broker's JetStream as `$JS.<domain>.API` (streams, consumers, fetch and acks), the domain is in `INFO`, and `$JS.API` stays local in both directions. The leaf announces `$JS.ACK.>` rather than one subject per consumer, so the hub also sends it acks for its own consumers, which are ignored |
+| Leaf node remotes | partial (tier `leaf`) | `leafnodes { remotes: [...] }`: interest in both directions (NATS and MQTT subscribers), queue groups across both sides (local members first), headers, request/reply, `deny_imports`/`deny_exports`, reconnect (`leafnodes.reconnect`, 1s), TLS with client certificates (`tls`, `handshake_first`), user/password or token in the URL, credentials files (JWT + nkey), the permissions the hub gives a limited leaf user (INFO `import`/`export`: subscriptions and messages outside them are not sent, as nats-server does), and nats-server's 10s write deadline (a hub that takes no data for 10s is dropped as a slow consumer). At most 8 MiB of messages wait for a hub; beyond that, messages for it are dropped with a warning (nats-server does not bound it). Missing: queue-specific permission entries (`"subject queue"`), compression (sent as `compression: off`), websocket remotes, a remote `account` setting: remotes always serve the home account (the one with JetStream and MQTT, `$G` without `accounts`), so subscribers and publishers of other accounts are not seen by the hub, the `$LDS` loop-detection subject, and the hub's discovered `leafnode_urls`. Local streams do not announce their subjects, so a message published on the hub is stored by a leaf stream only if a client of the leaf also subscribes to it |
+| JetStream domain | supported (tier `leaf`) | `jetstream { domain }`: the hub reaches the broker's JetStream as `$JS.<domain>.API` (streams, consumers, fetch and acks), the domain is in `INFO`, and `$JS.API` stays local in both directions. The leaf announces `$JS.ACK.>` rather than one subject per consumer, so the hub also sends it acks for its own consumers, which are ignored |
 | Accepting leaf nodes (hub mode) | not supported | `leafnodes { listen }` is ignored with a warning |
 | Clusters, superclusters, gateways | out of scope | |
 
@@ -186,13 +186,12 @@ client that sends more QoS 2 messages at once than its Receive Maximum.
 
 ## How compatibility is kept
 
-- **Conformance suite.** `tests/broker-conformance` is a Go module that runs the
+- **Conformance suite.** `tests/conformance` is a Go module that runs the
   same black-box tests, with the official nats.go and Paho clients, against
   nats-server, mosquitto and tedge-broker. Each feature's tests have to pass
   against the reference first. See its README to run it locally.
-- **Every change.** The `broker-conformance` workflow
-  (`.github/workflows/broker-conformance.yml`) runs on pull requests and pushes
-  that touch the broker, `tedge`, the suite or `Cargo.lock`: nats-server
+- **Every change.** The `conformance` workflow
+  (`.github/workflows/conformance.yml`) runs on pull requests and on `main`: nats-server
   2.15.3 (pinned, checksum verified) for every tier, mosquitto for the MQTT
   tiers, and tedge-broker for every tier. Any failure fails the run.
 - **Upstream drift.** Weekly, and on manual runs, the same matrix runs against
@@ -203,12 +202,10 @@ client that sends more QoS 2 messages at once than its Receive Maximum.
 - **Fuzzing.** Every parser of untrusted input (the NATS and MQTT protocols,
   the configuration file, TLS files and certificates, the JetStream API, the
   MQTT topic mapping, and the store and MQTT state files) has a cargo-fuzz
-  target in `crates/core/tedge_broker/fuzz`. The `broker-fuzz` workflow
+  target in `fuzz`. The `fuzz` workflow
   runs each one nightly and keeps the crashing input as an artifact.
-- **System tests.** The Robot Framework system tests can run the core suites
-  against a device running `tedge run all` with `broker.enable` (manual runs of
-  `build-workflow` with `system_test_setup: tedge-broker`), see
-  `.github/system-tests/tedge-broker/README.md`.
+- **System tests.** thin-edge.io runs its own system tests with this broker in place
+  of mosquitto.
 
 When a "partial", "in progress" or "not supported" entry changes, add its tests
 to the suite (a new tier file) and update this table in the same change.

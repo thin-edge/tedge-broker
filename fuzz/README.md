@@ -3,7 +3,7 @@
 [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) targets for
 everything tedge-broker reads from a client, a configuration file or its state
 directory. The targets call the entry points in `src/fuzzing.rs`, which the
-`fuzzing` feature of `tedge_broker` builds; tedge never enables it.
+`fuzzing` feature of `tedge_broker` builds; nothing else enables it.
 
 | Target | Input |
 |---|---|
@@ -24,12 +24,12 @@ is a bug.
 
 ## Running
 
-Needs a nightly toolchain and `cargo install cargo-fuzz`. Use tedge's
+Needs a nightly toolchain and `cargo install cargo-fuzz`. Use the broker's
 dependency versions:
 
 ```sh
-cd crates/core/tedge_broker/fuzz
-cp ../../../../Cargo.lock .
+cd fuzz
+cp ../Cargo.lock .
 cargo +nightly fuzz run nats_protocol corpus/nats_protocol seeds/nats_protocol -- \
   -max_total_time=600 -malloc_limit_mb=256 -rss_limit_mb=2048 -timeout=20
 ```
@@ -56,7 +56,7 @@ reproduces it, so the regression is caught by `cargo test` too.
 
 ## CI
 
-`.github/workflows/broker-fuzz.yml` runs every target for 5 minutes every
+`.github/workflows/fuzz.yml` runs every target for 5 minutes every
 night, continuing from the previous night's corpus, and for 30 seconds on
 pull requests that change this directory. A failure uploads the input and
 the log as the `fuzz-crash-<target>` artifact.
