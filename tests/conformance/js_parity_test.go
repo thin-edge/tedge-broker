@@ -746,3 +746,215 @@ func TestJSParity_OverlapAndExpectedSequence(t *testing.T) {
 		t.Errorf("the expected sequence: %v", err)
 	}
 }
+
+// Under ack_policy all, only an ack acknowledges the messages before: one
+// that is removed from the stream does not.
+func TestJSParity_RemovedMessagesAcknowledgeNoOthers(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	name := uniq("PRA")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Subjects: []string{name + ".*"}})
+	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckAllPolicy, AckWait: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range []string{"a", "a", "a", "b", "a", "a"} {
+		publishN(t, js, name+"."+subject, 1)
+	}
+	if got := fetchSeqs(t, c, 1); fmt.Sprint(got) != "[1]" {
+		t.Fatalf("delivered %v, want [1]", got)
+	}
+	batch, err := c.Fetch(5, jetstream.FetchMaxWait(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range batch.Messages() {
+	}
+	expectAckPending := func(when string, want int) {
+		t.Helper()
+		n := -1
+		eventually(2*time.Second, func() bool {
+			if info, err := c.Info(ctx); err == nil {
+				n = info.NumAckPending
+			}
+			return n == want
+		})
+		if n != want {
+			t.Errorf("%s: %d messages wait for an ack, want %d", when, n, want)
+		}
+	}
+	expectAckPending("after the ack of the first of six", 5)
+	if err := s.Purge(ctx, jetstream.WithPurgeSubject(name+".b")); err != nil {
+		t.Fatal(err)
+	}
+	expectAckPending("after a purge of the fourth", 4)
+	if err := s.DeleteMsg(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	expectAckPending("after the fifth was deleted", 3)
+	var again []uint64
+	deadline := time.Now().Add(10 * time.Second)
+	for len(again) < 3 && time.Now().Before(deadline) {
+		m, err := c.Next(jetstream.FetchMaxWait(time.Second))
+		if err != nil {
+			continue
+		}
+		meta, _ := m.Metadata()
+		again = append(again, meta.Sequence.Stream)
+	}
+	if fmt.Sprint(again) != "[2 3 6]" {
+		t.Errorf("delivered again: %v, want [2 3 6]", again)
+	}
+}
+
+// A message that is deleted before a last_per_subject consumer came to it is
+// left out, and those after it are delivered.
+func TestJSParity_LastPerSubjectGoesOnAfterDeletedMessages(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	name := uniq("PLP")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Subjects: []string{name + ".*"}})
+	for i := 1; i <= 6; i++ {
+		publishN(t, js, fmt.Sprintf("%s.%d", name, i), 1)
+	}
+	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverLastPerSubjectPolicy, FilterSubject: name + ".*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seq := range []uint64{2, 3, 5} {
+		if err := s.DeleteMsg(ctx, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One request: those after it would hide that it stalled
+	batch, err := c.Fetch(3, jetstream.FetchMaxWait(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []uint64
+	for m := range batch.Messages() {
+		meta, _ := m.Metadata()
+		got = append(got, meta.Sequence.Stream)
+		m.Ack()
+	}
+	if fmt.Sprint(got) != "[1 4 6]" {
+		t.Errorf("delivered %v, want [1 4 6]", got)
+	}
+}
+
+// A purge of other subjects leaves what is to be delivered again alone.
+func TestJSParity_PurgeKeepsRedeliveriesOfOtherSubjects(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	name := uniq("PPR")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Subjects: []string{name + ".*"}})
+	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range []string{"keep", "purge", "keep", "purge"} {
+		publishN(t, js, name+"."+subject, 1)
+	}
+	batch, err := c.Fetch(4, jetstream.FetchMaxWait(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range batch.Messages() {
+		if err := m.Nak(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // nothing tells when the naks have arrived
+	if err := s.Purge(ctx, jetstream.WithPurgeSubject(name+".purge")); err != nil {
+		t.Fatal(err)
+	}
+	if got := fetchSeqs(t, c, 2); fmt.Sprint(got) != "[1 3]" {
+		t.Errorf("delivered again after the purge: %v, want [1 3]", got)
+	}
+}
+
+// fetchSeqs reads and acknowledges n messages, or as many as come within a
+// few seconds, and returns their stream sequences.
+func fetchSeqs(t *testing.T, c jetstream.Consumer, n int) []uint64 {
+	t.Helper()
+	batch, err := c.Fetch(n, jetstream.FetchMaxWait(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seqs []uint64
+	for m := range batch.Messages() {
+		meta, _ := m.Metadata()
+		seqs = append(seqs, meta.Sequence.Stream)
+		m.Ack()
+	}
+	return seqs
+}
+
+// The filters of the consumers of a work queue must not come to overlap by
+// an update either, nor by one that removes the filter.
+func TestJSParity_WorkQueueFiltersAreCheckedOnUpdate(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	name := uniq("PWQ")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Subjects: []string{name + ".>"}, Retention: jetstream.WorkQueuePolicy})
+	consumer := func(durable string, filters ...string) jetstream.ConsumerConfig {
+		return jetstream.ConsumerConfig{Durable: durable, AckPolicy: jetstream.AckExplicitPolicy, FilterSubjects: filters}
+	}
+	for _, cfg := range []jetstream.ConsumerConfig{consumer("a", name+".a"), consumer("b", name+".b")} {
+		if _, err := s.CreateConsumer(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		what string
+		cfg  jetstream.ConsumerConfig
+		code int
+	}{
+		{"the filter of another consumer", consumer("b", name+".a"), 10100},
+		{"a wildcard over that of another consumer", consumer("b", name+".*"), 10100},
+		{"a second filter that overlaps", consumer("b", name+".b", name+".a"), 10100},
+		{"no filter any more", consumer("b"), 10099},
+	} {
+		_, err := s.UpdateConsumer(ctx, tc.cfg)
+		expectErrCode(t, tc.what, err, tc.code)
+	}
+	if _, err := s.UpdateConsumer(ctx, consumer("b", name+".b", name+".c")); err != nil {
+		t.Errorf("filters that do not overlap: %v", err)
+	}
+	if err := s.DeleteConsumer(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateConsumer(ctx, consumer("b")); err != nil {
+		t.Errorf("no filter, for the only consumer: %v", err)
+	}
+}
+
+// An interest stream does not keep a message for a consumer whose filter it
+// does not match, wherever the message comes from.
+func TestJSParity_InterestOutsideTheFilterOfAConsumer(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	origin := uniq("PIO")
+	createStream(t, js, ctx, jetstream.StreamConfig{Name: origin, Subjects: []string{origin}})
+	name := uniq("PIF")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{
+		Name: name, Subjects: []string{name}, Retention: jetstream.InterestPolicy,
+		Sources: []*jetstream.StreamSource{{Name: origin}},
+	})
+	// The subject the stream lists, but not all that it takes
+	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishN(t, js, origin, 3)
+	waitFor(t, "the sourced messages", func() bool { return streamState(t, s).LastSeq == 3 })
+	publishN(t, js, name, 1)
+	waitFor(t, "only the message for the consumer to stay", func() bool {
+		st := streamState(t, s)
+		return st.Msgs == 1 && st.FirstSeq == 4
+	})
+	if got := fetchSeqs(t, c, 1); fmt.Sprint(got) != "[4]" {
+		t.Errorf("delivered %v, want [4]", got)
+	}
+	waitMsgs(t, s, 0, "after the ack")
+}
