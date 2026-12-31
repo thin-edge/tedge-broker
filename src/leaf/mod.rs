@@ -430,7 +430,7 @@ impl Leaf {
     pub fn has_interest(&self, subject: &[u8]) -> bool {
         self.remotes.iter().any(|r| {
             r.connected.load(Ordering::Acquire)
-                && !r.perms().is_some_and(|p| !p.may_export(subject))
+                && r.perms().is_none_or(|p| p.may_export(subject))
                 && !r.hub.read().unwrap().index.matches(subject).is_empty()
         })
     }

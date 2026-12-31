@@ -7,8 +7,6 @@ use std::io::IsTerminal;
 use std::net::SocketAddr;
 use tedge_broker::Config;
 use tracing::debug;
-use tracing::info;
-use tracing::warn;
 use tracing_subscriber::EnvFilter;
 
 /// Knows how much memory is in use, for [write_heap_stats]
@@ -177,9 +175,9 @@ fn switch_user(user: &str, group: &str, config: &Config) -> anyhow::Result<()> {
     let Some(not_given) = not_given else {
         return Ok(());
     };
-    info!("Running as the user {user} and group {group}");
+    tracing::info!("Running as the user {user} and group {group}");
     for (dir, err) in not_given {
-        warn!(
+        tracing::warn!(
             "Cannot give {dir} to the user {user}, so messages stored there may be missing: {err}"
         );
     }
@@ -222,7 +220,7 @@ impl Signals {
                 _ = term.recv() => return,
                 _ = int.recv() => return,
                 _ = quit.recv() => return,
-                _ = hangup.recv() => warn!("SIGHUP: the configuration is not reloaded; restart instead"),
+                _ = hangup.recv() => tracing::warn!("SIGHUP: the configuration is not reloaded; restart instead"),
             }
         }
     }

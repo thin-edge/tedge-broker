@@ -69,7 +69,10 @@ fn is_ram_backed(dir: &Utf8Path) -> bool {
     const RAMFS_MAGIC: i64 = 0x8584_58f6;
     statfs::statfs(dir.as_std_path()).is_ok_and(|fs| {
         let kind = fs.filesystem_type();
-        kind == statfs::TMPFS_MAGIC || (kind.0 as i64 & 0xffff_ffff) == RAMFS_MAGIC
+        // Smaller and unsigned on some of the targets
+        #[allow(clippy::unnecessary_cast)]
+        let number = kind.0 as i64 & 0xffff_ffff;
+        kind == statfs::TMPFS_MAGIC || number == RAMFS_MAGIC
     })
 }
 

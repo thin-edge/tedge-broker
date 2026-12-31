@@ -160,6 +160,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     fn loopback() -> String {
         nix::ifaddrs::getifaddrs()
             .unwrap()
@@ -172,6 +173,7 @@ mod tests {
             .interface_name
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_loopback_interface_has_the_loopback_address() {
         let listen = listen_address(&loopback(), None, 8883).unwrap();
@@ -182,6 +184,7 @@ mod tests {
         assert_eq!(listen.unwrap(), "127.0.0.1:8883".parse().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_unknown_interface_has_no_address() {
         assert!(matches!(
