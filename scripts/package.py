@@ -19,10 +19,13 @@ import tarfile
 import tomllib
 from pathlib import Path
 
+import licenses
+
 ROOT = Path(__file__).resolve().parent.parent
-# What is in an archive next to the program
-FILES = ["LICENSE.txt", "NOTICE", "examples/tedge-broker.conf"]
 PROGRAM = "tedge-broker"
+# What is in an archive next to the program, and the licenses of the code of others in it
+FILES = ["LICENSE.txt", "NOTICE", "examples/tedge-broker.conf"]
+LICENSES = "THIRD-PARTY-LICENSES.txt"
 
 
 def archive_name(target):
@@ -35,6 +38,8 @@ def pack(target):
     # The time of the commit, so that the same programs give the same archive
     commit = ["git", "-C", ROOT, "log", "-1", "--format=%ct"]
     time = int(subprocess.run(commit, check=True, capture_output=True).stdout)
+    contents = {path.name: path.read_bytes() for path in [built, *(ROOT / file for file in FILES)]}
+    contents[LICENSES] = licenses.report(target).encode()
     name = archive_name(target)
     archive = ROOT / "dist" / f"{name}.tar.gz"
     archive.parent.mkdir(exist_ok=True)
@@ -43,13 +48,12 @@ def pack(target):
         gzip.GzipFile("", "wb", mtime=time, fileobj=file) as compressed,
         tarfile.open(fileobj=compressed, mode="w") as tar,
     ):
-        for path in [built, *(ROOT / file for file in FILES)]:
-            content = path.read_bytes()
+        for file_name, content in contents.items():
             # Belongs to root, not to whoever built it: devices are often set up as root
-            entry = tarfile.TarInfo(f"{name}/{path.name}")
+            entry = tarfile.TarInfo(f"{name}/{file_name}")
             entry.size = len(content)
             entry.mtime = time
-            entry.mode = 0o755 if path == built else 0o644
+            entry.mode = 0o755 if file_name == PROGRAM else 0o644
             tar.addfile(entry, io.BytesIO(content))
     print(f"{archive.relative_to(ROOT)}: {archive.stat().st_size // 1024} KiB")
 
@@ -57,7 +61,7 @@ def pack(target):
 def check(directory):
     listed = [ROOT / "scripts/build-release.sh", "--list"]
     targets = subprocess.run(listed, check=True, capture_output=True, text=True).stdout.split()
-    expected = {f"{archive_name(target)}.tar.gz": archive_name(target) for target in targets}
+    expected = {f"{archive_name(target)}.tar.gz": target for target in targets}
     found = {path.name for path in directory.iterdir()} - {"SHA256SUMS"}
 
     problems = [f"{name} is missing" for name in sorted(expected.keys() - found)]
@@ -68,17 +72,22 @@ def check(directory):
         sums.append(f"{hashlib.sha256(content).hexdigest()}  {archive}\n")
         try:
             with tarfile.open(fileobj=io.BytesIO(content)) as tar:
-                entries = {entry.name: entry for entry in tar}
+                entries = {entry.name.rpartition("/")[2]: entry for entry in tar}
+                names = set(tar.getnames())
+                texts = tar.extractfile(entries[LICENSES]).read().decode() if LICENSES in entries else ""
         except (tarfile.TarError, OSError, EOFError) as err:
             problems.append(f"{archive} cannot be read: {str(err).partition(':')[0]}")
             continue
-        wanted = {f"{expected[archive]}/{Path(file).name}" for file in [PROGRAM, *FILES]}
-        if entries.keys() != wanted:
-            problems.append(f"{archive} has {sorted(entries)}, and not {sorted(wanted)}")
+        folder = archive_name(expected[archive])
+        wanted = {f"{folder}/{Path(file).name}" for file in [PROGRAM, *FILES, LICENSES]}
+        if names != wanted:
+            problems.append(f"{archive} has {sorted(names)}, and not {sorted(wanted)}")
         elif empty := [name for name, entry in entries.items() if not entry.size]:
             problems.append(f"{archive} has empty files: {empty}")
-        elif not entries[f"{expected[archive]}/{PROGRAM}"].mode & 0o111:
+        elif not entries[PROGRAM].mode & 0o111:
             problems.append(f"The program in {archive} is not executable")
+        elif not texts.startswith(licenses.title(expected[archive])):
+            problems.append(f"{LICENSES} in {archive} is not for {expected[archive]}")
 
     for problem in problems:
         print(f"- {problem}", file=sys.stderr)

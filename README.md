@@ -46,7 +46,7 @@ mosquitto, and what is missing. Clustering is out of scope.
 ## Try it
 
 Each [release](https://github.com/thin-edge/tedge-broker/releases) has an archive for each of
-these systems, with the program and a configuration to start with:
+these systems, with the program, its licenses and a configuration to start with:
 
 | `uname -sm` | Archive |
 |---|---|
@@ -160,4 +160,5 @@ the broker. [docs/design.md](docs/design.md) describes how it works.
 
 ## License
 
-[Apache License 2.0](LICENSE.txt)
+[Apache License 2.0](LICENSE.txt). The archives of a release list the code of others in the
+program, with its licenses, in `THIRD-PARTY-LICENSES.txt`.
