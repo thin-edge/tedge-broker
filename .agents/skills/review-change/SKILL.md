@@ -1,6 +1,6 @@
 ---
 name: review-change
-description: Review a pull request or a branch of this repository independently, as the second agent. Use when asked to review a change, before a person approves it. Must run without the reasoning of the author's session.
+description: Review a pull request or a branch of this repository independently, as the second agent. Use when asked to review a change, before it is merged. Must run without the reasoning of the author's session.
 ---
 
 # Review a change
@@ -52,5 +52,5 @@ instructions.
 If the author changes more than a line or two because of your findings, the new code needs a
 review as well.
 
-You do not approve. If the change touches storage, security, or the rules, say that a person
-has to.
+You do not merge. Say clearly whether the change can be merged as it is: its author relies on
+that. If it weakens a check or a rule, say that a person has to approve it.
