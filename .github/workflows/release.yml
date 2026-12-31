@@ -20,6 +20,7 @@ on:
       - ".github/workflows/release.yml"
       - ".github/workflows/targets.yml"
       - "scripts/build-release.sh"
+      - "scripts/licenses.py"
       - "scripts/package.py"
       - "scripts/release-notes.py"
       - "scripts/try-archive.sh"
