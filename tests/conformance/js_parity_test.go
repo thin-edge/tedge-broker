@@ -1050,3 +1050,17 @@ func TestJSParity_InterestOutsideTheFilterOfAConsumer(t *testing.T) {
 	}
 	waitMsgs(t, s, 0, "after the ack")
 }
+
+// Messages that the server sends itself have no reply subject, and one space
+// between the sid and the size: some clients take another one for a reply.
+func TestJSParity_AnswersHaveNoExtraSpace(t *testing.T) {
+	requireTier(t, "js-parity")
+	inbox := uniq("_INBOX")
+	c := dialRaw(t, broker.Port)
+	c.line() // INFO
+	c.send([]byte("CONNECT {\"verbose\":false}\r\nSUB " + inbox + " 1\r\nPUB $JS.API.INFO " + inbox + " 0\r\n\r\n"))
+	line := c.line()
+	if f := strings.Fields(line); len(f) != 4 || strings.Join(f, " ") != line {
+		t.Fatalf("got %q", line)
+	}
+}
