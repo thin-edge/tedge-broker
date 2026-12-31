@@ -12,8 +12,8 @@ the result against nats-server or mosquitto. -->
 <!-- What could go wrong: storage, security, memory of small devices, thin-edge.io. "None" needs a
 reason. -->
 
-- [ ] The test fails without the change
+- [ ] Each new test was seen failing without the change, or it says above which was not, and why
 - [ ] `just check` passes
 - [ ] COMPATIBILITY.md and `docs/` are up to date
 - [ ] No test was removed, skipped or relaxed, or the reason is in `tests/removed.toml`
-- [ ] Written by an AI agent: which skill it followed
+- [ ] Written by an AI agent: which skill it followed, and what the independent review found

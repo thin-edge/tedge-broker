@@ -85,6 +85,17 @@ Tests are grouped into tiers by feature; each test starts with
 | `mqtt-robust` | `TestMQTTRobust_` | all | an MQTT client sending malformed or unfinished packets loses only its own connection |
 | `mqtt5` | `TestMQTT5_` | mosquitto, tedge-broker | MQTT 5: properties, reason codes, session and message expiry, topic aliases, flow control, subscription options and identifiers, shared subscriptions, will delay, MQTT 5 properties as NATS headers (tedge-broker only, it needs NATS) |
 | `leaf` | `TestLeaf_` | nats, tedge-broker | the broker as a leaf node of a nats-server hub: interest both ways, queue groups, deny lists, hub permissions, a stalled hub, reconnect, TLS, credentials, JetStream domain |
+| `js-advanced` | `TestJSAdv_` | nats, tedge-broker | rollups, deny flags, purge options, interest and work-queue retention, pull limits, pausing, flow control, direct get, mirrors and sources |
+| `js-parity` | `TestJSParity_` | nats, tedge-broker | corner cases of JetStream, and what the `nats` CLI shows |
+| `objstore` | `TestObjStore_` | nats, tedge-broker | object store |
+| `auth` | `TestAuth_` | nats, tedge-broker | bcrypt hashes, NKEY users, `allow_responses` |
+| `accounts` | `TestAccounts_` | nats, tedge-broker | isolation of accounts, exports and imports, JetStream and MQTT per account |
+| `jwt` | `TestJWT_` | nats, tedge-broker | operator mode: account and user JWTs, signing keys, revocations |
+| `websocket` | `TestWebsocket_` | nats, mosquitto, tedge-broker | NATS and MQTT over websockets |
+| `load` | `TestLoad_` | nats, tedge-broker | nothing is lost or reordered at full speed |
+| `mqtt-headers` | `TestMQTTHeaders_` | nats, tedge-broker | MQTT publishes reach NATS clients that take no headers |
+| `mqtt-passwd` | `TestMQTTPasswd_` | mosquitto, tedge-broker | users from a mosquitto password file |
+| `external-listener` | `TestExternalListener_` | mosquitto, tedge-broker | another listener, bound to an interface |
 
 `go test -run Harness_ListTiers -v .` prints the registry.
 
