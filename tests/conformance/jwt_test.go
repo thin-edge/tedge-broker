@@ -136,6 +136,30 @@ func TestJWT_UserCredentials(t *testing.T) {
 	}
 }
 
+// A JWT with many permissions makes a CONNECT longer than other control
+// lines may be.
+func TestJWT_LongUserJWT(t *testing.T) {
+	requireTier(t, "jwt")
+	o := newOperator(t)
+	akp, ac := newAccount(t)
+	o.addAccount(t, ac)
+	b := startBroker(t, o.config(), "")
+	user := func(subjects int) nats.Option {
+		return newUser(t, akp, func(uc *jwt.UserClaims) {
+			uc.Sub.Allow.Add("_INBOX.>")
+			for i := 0; i < subjects; i++ {
+				uc.Sub.Allow.Add(fmt.Sprintf("site.%04d.machine.%04d.>", i, i))
+			}
+		})
+	}
+	nc := mustNATS(t, b, user(300))
+	roundTrip(t, nc, "site.0299.machine.0299."+uniq("long"))
+	expectSubscribeViolation(t, nc, "other")
+	if _, err := tryNATS(b, user(3000)); err == nil {
+		t.Fatal("a CONNECT of more than 64 KiB was accepted")
+	}
+}
+
 // A connection ends when the JWT it logged in with expires.
 func TestJWT_ExpiryEndsTheConnection(t *testing.T) {
 	requireTier(t, "jwt")

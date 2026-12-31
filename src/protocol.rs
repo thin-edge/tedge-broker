@@ -12,6 +12,10 @@ use serde::Deserialize;
 /// Longest control line (everything before a payload) a client may send
 pub(crate) const MAX_CONTROL_LINE: usize = 4096;
 
+/// Longest `CONNECT` where users log in with JWTs, which list their
+/// permissions: as nats-server's `max_connect_line` in operator mode
+pub(crate) const MAX_JWT_CONNECT_LINE: usize = 64 * 1024;
+
 /// Most room made up front for a message that is still arriving: the size
 /// is the client's claim, so the buffer grows with the bytes that do arrive
 pub(crate) const MAX_PREALLOCATE: usize = 64 * 1024;
@@ -106,6 +110,8 @@ pub(crate) fn starts_with_connect(buf: &[u8]) -> bool {
 
 pub(crate) struct Parser {
     pub max_payload: usize,
+    /// Longest `CONNECT` line
+    pub max_connect: usize,
 }
 
 impl Parser {
@@ -113,15 +119,14 @@ impl Parser {
     ///
     /// Returns `Ok(None)` and leaves `buf` untouched when more bytes are needed.
     pub fn parse(&self, buf: &mut BytesMut) -> Result<Option<ClientOp>, ProtocolError> {
-        let Some(newline) = buf.iter().position(|b| *b == b'\n') else {
-            if buf.len() > MAX_CONTROL_LINE {
-                return Err(ProtocolError::ControlLineTooLong);
-            }
-            return Ok(None);
-        };
-        if newline > MAX_CONTROL_LINE {
+        let newline = buf.iter().position(|b| *b == b'\n');
+        let line = newline.unwrap_or(buf.len());
+        if line > MAX_CONTROL_LINE && (line > self.max_connect || !starts_with_connect(buf)) {
             return Err(ProtocolError::ControlLineTooLong);
         }
+        let Some(newline) = newline else {
+            return Ok(None);
+        };
         let line_len = newline + 1;
         let op = split_op(trim_cr(&buf[..newline])).0;
         let is = |name: &[u8]| op.eq_ignore_ascii_case(name);
@@ -505,6 +510,7 @@ mod tests {
         // Found by fuzzing: a short PUB line reserved the whole payload size.
         let parser = Parser {
             max_payload: 268_435_455,
+            ..parser()
         };
         let mut buf = BytesMut::from(&b"PUB a 268435455\r\n"[..]);
         assert_eq!(parser.parse(&mut buf), Ok(None));
@@ -518,6 +524,23 @@ mod tests {
             parser().parse(&mut buf),
             Err(ProtocolError::ControlLineTooLong)
         );
+    }
+
+    #[test]
+    fn only_a_connect_may_be_longer_and_only_as_long_as_allowed() {
+        let parser = Parser {
+            max_connect: 8 * 1024,
+            ..parser()
+        };
+        let line = |op: &str, len: usize| format!("{op} {}", "a".repeat(len - op.len() - 1));
+        let parse = |text: String| parser.parse(&mut BytesMut::from(text.as_bytes()));
+        let too_long = Err(ProtocolError::ControlLineTooLong);
+        // Also while the end of the line has not arrived
+        for end in ["", "\r\n"] {
+            assert_eq!(parse(line("SUB", 5000) + end), too_long);
+            assert_ne!(parse(line("CONNECT", 8000) + end), too_long);
+            assert_eq!(parse(line("CONNECT", 8200) + end), too_long);
+        }
     }
 
     #[test]
@@ -638,6 +661,7 @@ mod tests {
     fn parser() -> Parser {
         Parser {
             max_payload: 1024 * 1024,
+            max_connect: MAX_CONTROL_LINE,
         }
     }
 }

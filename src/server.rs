@@ -29,6 +29,8 @@ use crate::protocol::ConnectOptions;
 use crate::protocol::Message;
 use crate::protocol::Parser;
 use crate::protocol::ProtocolError;
+use crate::protocol::MAX_CONTROL_LINE;
+use crate::protocol::MAX_JWT_CONNECT_LINE;
 use crate::protocol::NO_RESPONDERS_HEADER;
 use crate::security::certificate_identities;
 use crate::security::expired;
@@ -1729,6 +1731,10 @@ impl Connection {
         let (mut reader, mut writer) = tokio::io::split(stream);
         let parser = Parser {
             max_payload: self.broker.config.max_payload,
+            max_connect: match self.auth.operator_mode() {
+                true => MAX_JWT_CONNECT_LINE,
+                false => MAX_CONTROL_LINE,
+            },
         };
         let mut rbuf = BytesMut::with_capacity(READ_BUFFER);
         let mut read_size = ReadSize::default();
@@ -1876,8 +1882,10 @@ impl Connection {
             };
             let ok = self.options.verbose && !matches!(op, ClientOp::Ping | ClientOp::Pong);
             match op {
-                ClientOp::Connect(options) => {
+                ClientOp::Connect(mut options) => {
                     self.authenticate(&options).await?;
+                    // May be long, and is not needed any more
+                    options.jwt = None;
                     self.client.echo.store(options.echo, Ordering::Relaxed);
                     if let Some(name) = &options.name {
                         debug!("Client {} is {name:?}", self.client.id);

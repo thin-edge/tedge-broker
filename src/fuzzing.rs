@@ -42,7 +42,10 @@ pub fn nats_protocol(data: &[u8]) {
         crate::config::DEFAULT_MAX_PAYLOAD,
         crate::config::MQTT_MAX_PAYLOAD,
     ][usize::from(first & 3)];
-    let parser = Parser { max_payload };
+    let parser = Parser {
+        max_payload,
+        max_connect: crate::protocol::MAX_JWT_CONNECT_LINE,
+    };
     let read_size = usize::from(first >> 2) + 1;
     let mut buf = BytesMut::new();
     for read in data.chunks(read_size) {
