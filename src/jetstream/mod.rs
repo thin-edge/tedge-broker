@@ -941,23 +941,24 @@ impl Engine {
             return Err(ApiError::new(400, 10057, "invalid stream name"));
         }
         config.normalize();
+        // First: an earlier version may have accepted it, and many clients
+        // create their stream at each start
+        if let Some(existing) = self.streams.get_mut(name) {
+            if existing.config.is_same(&config) {
+                return existing.info();
+            }
+        }
         config.check_storage()?;
         config.validate(None)?;
         if self.has_cycle(name, &config) {
             return Err(ApiError::detected_cycle());
         }
-        if let Some(existing) = self.streams.get_mut(name) {
-            let same =
-                serde_json::to_value(&existing.config).ok() == serde_json::to_value(&config).ok();
-            return if same {
-                existing.info()
-            } else {
-                Err(ApiError::new(
-                    400,
-                    10058,
-                    "stream name already in use with a different configuration",
-                ))
-            };
+        if self.streams.contains_key(name) {
+            return Err(ApiError::new(
+                400,
+                10058,
+                "stream name already in use with a different configuration",
+            ));
         }
         self.check_overlap(name, &config.subjects)?;
         self.check_origins(&config)?;
@@ -989,8 +990,12 @@ once this is solved, or move the directory away and restart it to do without the
             ));
         }
         config.normalize();
-        config.check_storage()?;
-        config.validate(Some(&self.stream(name)?.config))?;
+        // The rest still has to happen for the same configuration: the update
+        // that brought it may have failed halfway
+        if !self.stream(name)?.config.is_same(&config) {
+            config.check_storage()?;
+            config.validate(Some(&self.stream(name)?.config))?;
+        }
         config.apply_seal();
         if self.has_cycle(name, &config) {
             return Err(ApiError::detected_cycle());

@@ -303,6 +303,11 @@ impl SubjectMapping {
 }
 
 impl StreamConfig {
+    /// Whether clients see the same configuration
+    pub fn is_same(&self, other: &StreamConfig) -> bool {
+        serde_json::to_value(self).ok() == serde_json::to_value(other).ok()
+    }
+
     /// Fills in what nats-server fills in when a field is left out
     pub fn normalize(&mut self) {
         if self.subjects.is_empty() && self.mirror.is_none() && self.sources.is_empty() {
@@ -595,7 +600,7 @@ impl SourceConfig {
         self.mappings().map(|_| ())
     }
 
-    /// Refuses filters that no subject can match, with the errors of nats-server
+    /// Refuses filters that are not valid subjects, with the errors of nats-server
     fn validate_filters(&self, mirror: bool) -> Result<(), ApiError> {
         let valid = |filter: &str| {
             filter.is_empty() || crate::protocol::is_valid_subscribe_subject(filter.as_bytes())
