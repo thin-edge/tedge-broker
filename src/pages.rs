@@ -2,7 +2,7 @@
 //!
 //! `tedge` is one binary for the CLI and every component, and starting the
 //! broker runs code that an idle broker never runs again: parsing the command
-//! line, loading tedge.toml, setting up logging, recovering the store. The
+//! line, loading the configuration, setting up logging, recovering the store. The
 //! kernel maps the pages of that code into the process, and up to 64 KiB around
 //! each page it faults in, and keeps them mapped. They are shared, clean page
 //! cache, but they count in the broker's resident memory, and the kernel keeps

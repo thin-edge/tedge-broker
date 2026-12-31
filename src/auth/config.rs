@@ -47,13 +47,15 @@ pub(crate) const DEFAULT_RESPONSE_THRESHOLD: Duration = Duration::from_secs(120)
 /// May publish to reply subjects of received requests: up to `max`
 /// messages (none if `max` is negative) within `expires` (`ZERO`: forever)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ResponsePermission {
+#[non_exhaustive]
+pub struct ResponsePermission {
     pub max: i64,
     pub expires: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AccountConfig {
+#[non_exhaustive]
+pub struct AccountConfig {
     pub name: String,
     pub users: Vec<UserConfig>,
     pub exports: Vec<ExportConfig>,
@@ -62,21 +64,24 @@ pub(crate) struct AccountConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExportKind {
+#[non_exhaustive]
+pub enum ExportKind {
     Stream,
     Service,
 }
 
 /// How many responses a service import forwards for one request
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ResponseType {
+#[non_exhaustive]
+pub enum ResponseType {
     Singleton,
     /// Any number, until the response threshold
     Stream,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExportConfig {
+#[non_exhaustive]
+pub struct ExportConfig {
     pub kind: ExportKind,
     pub subject: String,
     /// Accounts that may import it; any account if `None`
@@ -86,7 +91,8 @@ pub(crate) struct ExportConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ImportConfig {
+#[non_exhaustive]
+pub struct ImportConfig {
     pub kind: ExportKind,
     /// The exporting account
     pub account: String,

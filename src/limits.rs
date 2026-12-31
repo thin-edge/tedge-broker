@@ -106,12 +106,10 @@ impl Limits {
 
 /// The largest MQTT packet to accept, unless configured: a client that sends a
 /// larger one would take most of the memory with it
-#[cfg(feature = "service")]
-pub(crate) fn max_packet_size() -> usize {
+pub fn max_packet_size() -> usize {
     packet_size_for(ram().unwrap_or(UNKNOWN_RAM))
 }
 
-#[cfg_attr(not(feature = "service"), allow(dead_code))]
 fn packet_size_for(ram: u64) -> usize {
     size(ram / 8).clamp(MIB as usize, MQTT_MAX_PAYLOAD)
 }

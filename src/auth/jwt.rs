@@ -45,14 +45,16 @@ use tracing::warn;
 
 /// The `operator` and `resolver` settings
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OperatorConfig {
+#[non_exhaustive]
+pub struct OperatorConfig {
     /// Operator JWTs, or files holding them
     pub operators: Vec<String>,
     pub resolver: Resolver,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Resolver {
+#[non_exhaustive]
+pub enum Resolver {
     /// `resolver: MEMORY` with the account JWTs of `resolver_preload`
     Memory(Vec<(String, String)>),
     /// `<account>.jwt` files in a directory, read at start

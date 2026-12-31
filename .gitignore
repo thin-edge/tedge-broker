@@ -1,0 +1,9 @@
+target/
+results/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/target/
+fuzz/Cargo.lock
+*.log
+.DS_Store
+.claude/settings.local.json

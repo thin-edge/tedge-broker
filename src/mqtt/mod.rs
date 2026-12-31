@@ -98,7 +98,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::sync::DropGuard;
-use topic::TopicError;
+pub(crate) use topic::subject_to_topic;
+pub(crate) use topic::TopicError;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
@@ -1162,7 +1163,7 @@ impl Mqtt {
     /// Serves another listener, with its own TLS and authentication, sharing
     /// the sessions and retained messages of the main listener. Its clients may
     /// not administrate the broker, see [Authenticator::for_extra_listener]
-    pub async fn serve_external(
+    pub async fn serve_extra(
         self: Arc<Self>,
         listener: TcpListener,
         tls: Option<Tls>,
@@ -1576,7 +1577,6 @@ impl Mqtt {
     /// Publishes a message of the broker itself, as an MQTT client would:
     /// to MQTT and NATS subscribers and streams, and kept if `retain` is set.
     /// `from` is the broker's own client id for these messages.
-    #[cfg(feature = "service")]
     pub(crate) fn publish_own(
         &self,
         topic: &str,
@@ -1601,7 +1601,6 @@ impl Mqtt {
 
     /// Subscribes the broker itself to an MQTT topic filter: the messages
     /// published on it are sent to `client`
-    #[cfg(feature = "service")]
     pub(crate) fn subscribe_own(
         &self,
         filter: &str,
@@ -1619,15 +1618,12 @@ impl Mqtt {
     }
 
     /// Whether a client, MQTT or NATS, is subscribed to an MQTT topic
-    #[cfg(feature = "service")]
     pub(crate) fn has_subscribers(&self, topic: &str) -> bool {
         topic::topic_to_subject(topic.as_bytes())
             .is_ok_and(|subject| self.broker.has_interest(&subject))
     }
 
     /// The payload retained on an MQTT topic
-    #[cfg(test)]
-    #[cfg(feature = "service")]
     pub(crate) fn retained_payload(&self, topic: &str) -> Option<Bytes> {
         let subject = topic::topic_to_subject(topic.as_bytes()).ok()?;
         self.retained
@@ -1639,7 +1635,6 @@ impl Mqtt {
     }
 
     /// The broker that routes the messages of the MQTT clients
-    #[cfg(feature = "service")]
     pub(crate) fn broker(&self) -> &Arc<Broker> {
         &self.broker
     }
@@ -3285,8 +3280,7 @@ mod tests {
                 listen: "127.0.0.1:0".parse().unwrap(),
                 tls: None,
                 auth: None,
-                external: None,
-                local_listener: None,
+                listeners: Vec::new(),
                 websocket: None,
                 max_keepalive: None,
                 max_queued_messages: None,
@@ -3411,8 +3405,7 @@ mod tests {
                 listen: "127.0.0.1:0".parse().unwrap(),
                 tls: None,
                 auth: None,
-                external: None,
-                local_listener: None,
+                listeners: Vec::new(),
                 websocket: None,
                 max_keepalive: None,
                 max_queued_messages: Some(3),

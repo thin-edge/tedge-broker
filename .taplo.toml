@@ -1,11 +1,10 @@
-include = ["**/Cargo.toml"]
-exclude = ["**/.venv/**"]
+include = ["*.toml", "fuzz/*.toml"]
 
 [formatting]
 indent_string = "    "
 
 [[rule]]
-keys = ["workspace.dependencies", "dependencies", "dev-dependencies"]
+keys = ["dependencies", "dev-dependencies"]
 
 [rule.formatting]
 reorder_keys = true

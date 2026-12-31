@@ -5,17 +5,27 @@
 //! `tls`, `authorization`, `accounts`, `system_account`, `websocket` (`listen`, `host`, `port`, `tls`,
 //! `no_tls`, `same_origin`, `allowed_origins`, `handshake_timeout`) and `mqtt`
 //! (`listen`, `host`, `port`, `tls`, `authorization`, `max_keepalive`, `max_queued_messages`, `max_queued_bytes`,
-//! `max_total_queued_bytes`, and a `websocket` block as the top-level one). Other keys are reported back so the caller can warn
+//! `max_total_queued_bytes`, a `websocket` block as the top-level one, and `listeners`, a list of more listeners
+//! with `name`, `listen`, `host`, `port`, `interface`, `wait`, `tls` and `authorization`). Other keys are reported back so the caller can warn
 //! that they are ignored, but those that restrict who may connect, or what they
 //! may do, are refused: ignoring them would leave the broker open.
 
-use crate::auth::config::AccountConfig;
-use crate::auth::config::ResponsePermission;
-use crate::auth::jwt::OperatorConfig;
+pub use crate::auth::config::AccountConfig;
+pub use crate::auth::config::ExportConfig;
+pub use crate::auth::config::ExportKind;
+pub use crate::auth::config::ImportConfig;
+pub use crate::auth::config::ResponsePermission;
+pub use crate::auth::config::ResponseType;
+pub use crate::auth::jwt::OperatorConfig;
 use crate::conf;
 use crate::conf::SyntaxError;
 use crate::conf::Value;
+pub use crate::leaf::config::LeafConfig;
+pub use crate::leaf::config::RemoteConfig;
+pub use crate::leaf::config::RemoteTls;
+pub use crate::limits::max_packet_size as default_max_packet_size;
 use camino::Utf8PathBuf;
+use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -23,7 +33,7 @@ pub(crate) const DEFAULT_PORT: u16 = 4222;
 pub(crate) const DEFAULT_MAX_PAYLOAD: usize = 1024 * 1024;
 /// The largest MQTT packet (the maximum remaining length), as mosquitto and the
 /// thin-edge.io MQTT clients allow
-pub(crate) const MQTT_MAX_PAYLOAD: usize = 268_435_455;
+pub const MQTT_MAX_PAYLOAD: usize = 268_435_455;
 pub(crate) const DEFAULT_MQTT_PORT: u16 = 1883;
 /// nats-server's defaults for the TLS handshake and for CONNECT to arrive
 pub(crate) const DEFAULT_TLS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -32,12 +42,13 @@ pub(crate) const DEFAULT_WEBSOCKET_HANDSHAKE_TIMEOUT: Duration = Duration::from_
 pub(crate) const DEFAULT_AUTH_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct BrokerConfig {
+#[non_exhaustive]
+pub struct BrokerConfig {
     pub listen: SocketAddr,
     pub server_name: String,
     pub max_payload: usize,
     /// Bytes queued for a NATS client before it is disconnected as a slow
-    /// consumer; one message always fits. `None` depends on the RAM ([crate::limits])
+    /// consumer; one message always fits. `None` depends on the RAM
     pub max_pending: Option<usize>,
     /// Clients connected at a time, to all listeners; `None` leaves some of the
     /// file descriptors the process may open for the broker itself
@@ -85,7 +96,8 @@ impl Default for BrokerConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct JetStreamConfig {
+#[non_exhaustive]
+pub struct JetStreamConfig {
     pub store_dir: Utf8PathBuf,
     /// `None` means `fsync` before acknowledging every publish
     pub sync_interval: Option<Duration>,
@@ -112,7 +124,8 @@ impl Default for JetStreamConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TlsConfig {
+#[non_exhaustive]
+pub struct TlsConfig {
     pub cert_file: Utf8PathBuf,
     pub key_file: Utf8PathBuf,
     /// CA certificates that client certificates must be signed by
@@ -125,7 +138,8 @@ pub(crate) struct TlsConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AuthConfig {
+#[non_exhaustive]
+pub struct AuthConfig {
     pub users: Vec<UserConfig>,
     /// In plain text, or a bcrypt hash
     pub token: Option<String>,
@@ -137,7 +151,8 @@ pub(crate) struct AuthConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UserConfig {
+#[non_exhaustive]
+pub struct UserConfig {
     /// The user name, or the public key of an NKEY user
     pub name: String,
     /// In plain text, or a bcrypt hash; `None` for users that authenticate
@@ -150,7 +165,8 @@ pub(crate) struct UserConfig {
 
 /// What a user may publish and subscribe to; everything by default
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Permissions {
+#[non_exhaustive]
+pub struct Permissions {
     pub publish: Rules,
     pub subscribe: Rules,
     /// `allow_responses`: may publish to the reply subjects of the requests
@@ -159,23 +175,23 @@ pub(crate) struct Permissions {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Rules {
+#[non_exhaustive]
+pub struct Rules {
     /// Subjects allowed; `None` allows all that are not denied
     pub allow: Option<Vec<String>>,
     pub deny: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MqttConfig {
+#[non_exhaustive]
+pub struct MqttConfig {
     pub listen: SocketAddr,
     pub tls: Option<TlsConfig>,
     /// MQTT's own credentials; the broker's `authorization` applies otherwise
     pub auth: Option<AuthConfig>,
-    /// A second listener, as mosquitto's for `mqtt.external.*` in tedge.toml
-    pub external: Option<ExternalMqttConfig>,
-    /// An extra listener for clients on the device, as a mosquitto `listener`
-    /// block in conf.d (`broker.mqtt.listener.*` in tedge.toml)
-    pub local_listener: Option<ExternalMqttConfig>,
+    /// More listeners, each with its own TLS and credentials, as mosquitto's
+    /// `listener` blocks: `listeners` in the configuration file
+    pub listeners: Vec<MqttListenerConfig>,
     /// MQTT clients over websockets on any path, as a mosquitto listener with
     /// `protocol websockets`
     pub websocket: Option<WebsocketConfig>,
@@ -188,7 +204,7 @@ pub(crate) struct MqttConfig {
     pub max_queued_messages: Option<usize>,
     /// Bytes queued for a session before new messages for it are dropped
     /// (mosquitto's `max_queued_bytes`); `usize::MAX` means no limit, and `None`
-    /// that it depends on the RAM ([crate::limits])
+    /// that it depends on the RAM
     pub max_queued_bytes: Option<usize>,
     /// Bytes queued for all sessions together, likewise
     pub max_total_queued_bytes: Option<usize>,
@@ -199,7 +215,8 @@ pub(crate) struct MqttConfig {
 
 /// A websocket listener
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WebsocketConfig {
+#[non_exhaustive]
+pub struct WebsocketConfig {
     pub listen: SocketAddr,
     /// TLS for the HTTP upgrade (wss://); a client certificate is required
     /// when `verify` is set
@@ -225,19 +242,109 @@ impl WebsocketConfig {
     }
 }
 
-/// An MQTT listener for clients outside the device, such as child devices:
-/// clients with a certificate signed by `tls.ca_file` when it is set,
-/// any client otherwise
+impl MqttConfig {
+    /// MQTT on this address, with the credentials of the NATS clients
+    pub fn new(listen: SocketAddr) -> Self {
+        MqttConfig {
+            listen,
+            tls: None,
+            auth: None,
+            listeners: Vec::new(),
+            websocket: None,
+            max_keepalive: None,
+            max_queued_messages: None,
+            max_queued_bytes: None,
+            max_total_queued_bytes: None,
+            message_log: None,
+        }
+    }
+}
+
+/// Another MQTT listener, as mosquitto's `listener`, such as one for child
+/// devices: it shares the sessions and retained messages of the main one. It is for
+/// clients with a certificate signed by `tls.ca_file` when that is set, for the users of
+/// `auth` when that is, and for any client otherwise. They may not use the JetStream API.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExternalMqttConfig {
-    pub listen: SocketAddr,
+#[non_exhaustive]
+pub struct MqttListenerConfig {
+    /// Who it is for, in the messages of the log: "external MQTT clients"
+    pub name: String,
+    pub port: u16,
+    /// All addresses if there is no `interface` either
+    pub address: Option<IpAddr>,
+    /// Listen on an address of this network interface, as mosquitto's
+    /// `bind_interface`; `address` has to be one of the interface's
+    pub interface: Option<String>,
+    /// If the address cannot be used yet, start without this listener and open it as
+    /// soon as possible: a network interface may get its address after the
+    /// clients on the device need the broker. Otherwise, the broker does not start
+    pub wait: bool,
     pub tls: Option<TlsConfig>,
     /// Users that clients must log in as; any client without
     pub auth: Option<AuthConfig>,
 }
 
+impl MqttListenerConfig {
+    /// A listener on all addresses without TLS or credentials
+    pub fn new(name: impl Into<String>, port: u16) -> Self {
+        MqttListenerConfig {
+            name: name.into(),
+            port,
+            address: None,
+            interface: None,
+            wait: false,
+            tls: None,
+            auth: None,
+        }
+    }
+}
+
+impl TlsConfig {
+    /// TLS with this certificate; only for clients with a certificate signed by one in
+    /// `client_ca` (a file or directory) if it is given
+    pub fn new(
+        cert_file: impl Into<Utf8PathBuf>,
+        key_file: impl Into<Utf8PathBuf>,
+        client_ca: Option<Utf8PathBuf>,
+    ) -> Self {
+        TlsConfig {
+            cert_file: cert_file.into(),
+            key_file: key_file.into(),
+            verify: client_ca.is_some(),
+            ca_file: client_ca,
+            verify_and_map: false,
+            timeout: DEFAULT_TLS_TIMEOUT,
+        }
+    }
+}
+
+impl AuthConfig {
+    /// The users of a mosquitto password file, who may use every topic
+    pub fn password_file(file: impl Into<Utf8PathBuf>) -> Self {
+        AuthConfig {
+            users: Vec::new(),
+            token: None,
+            timeout: DEFAULT_AUTH_TIMEOUT,
+            password_file: Some(file.into()),
+            default_permissions: Permissions::default(),
+        }
+    }
+}
+
+/// Whether an entry of [WebsocketConfig::allowed_origins] is an origin such as
+/// `https://example.com`
+pub fn is_valid_origin(origin: &str) -> bool {
+    crate::websocket::Origin::parse(origin).is_some()
+}
+
+/// Whether this is a NATS subject to subscribe to, wildcards included
+pub fn is_valid_subject_filter(subject: &str) -> bool {
+    crate::protocol::is_valid_subscribe_subject(subject.as_bytes())
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub(crate) enum ConfigError {
+#[non_exhaustive]
+pub enum ConfigError {
     #[error("Invalid value for {key} on line {line}: {value}")]
     InvalidValue {
         key: String,
@@ -385,6 +492,7 @@ fn read_mqtt(
     let mut tls = None;
     let mut auth = None;
     let mut websocket = None;
+    let mut listeners = Vec::new();
     let mut max_keepalive = None;
     let mut max_queued_messages = None;
     let mut max_queued_bytes = None;
@@ -403,6 +511,10 @@ fn read_mqtt(
                 auth = Some(read_auth("mqtt.authorization", value)?)
             }
             "websocket" | "ws" => websocket = Some(map(key, value)?),
+            "listeners" => match value {
+                Value::List(items, _) => listeners.extend(items),
+                _ => return Err(invalid(key, value)),
+            },
             "max_keepalive" => match parse(key, value)? {
                 0 => return Err(invalid(key, value)),
                 max => max_keepalive = Some(max),
@@ -428,8 +540,10 @@ fn read_mqtt(
         listen: socket_addr("mqtt.listen", &host, port)?,
         tls,
         auth,
-        external: None,
-        local_listener: None,
+        listeners: listeners
+            .into_iter()
+            .map(|listener| read_mqtt_listener(listener, &host, ignored))
+            .collect::<Result<_, _>>()?,
         websocket,
         max_keepalive,
         max_queued_messages,
@@ -439,8 +553,63 @@ fn read_mqtt(
     })
 }
 
+/// An entry of `mqtt.listeners`
+fn read_mqtt_listener(
+    value: &Value,
+    default_host: &str,
+    ignored: &mut Vec<String>,
+) -> Result<MqttListenerConfig, ConfigError> {
+    const BLOCK: &str = "mqtt.listeners";
+    let mut name = None;
+    let mut host = None;
+    let mut port = None;
+    let mut listener = MqttListenerConfig::new("", 0);
+    for (key, value) in map(BLOCK, value)? {
+        match key.as_str() {
+            "name" => name = Some(scalar(key, value)?.to_string()),
+            "listen" => {
+                let (h, p) = host_port(key, value)?;
+                host = Some(h);
+                port = Some(p);
+            }
+            "host" => host = Some(scalar(key, value)?.to_string()),
+            "port" => port = Some(parse(key, value)?),
+            "interface" => listener.interface = Some(scalar(key, value)?.to_string()),
+            "wait" => listener.wait = parse(key, value)?,
+            "tls" => {
+                let tls = read_tls("mqtt.listeners.tls", value, ignored)?;
+                if tls.verify_and_map {
+                    return Err(ConfigError::Unsupported {
+                        key: format!("{BLOCK}.tls.verify_and_map"),
+                        line: value.line(),
+                        reason: "use verify, and users with passwords",
+                    });
+                }
+                listener.tls = Some(tls);
+            }
+            "authorization" | "authentication" => {
+                listener.auth = Some(read_auth("mqtt.listeners.authorization", value)?)
+            }
+            _ => ignore("mqtt.listeners.", key, value, ignored)?,
+        }
+    }
+    listener.port = port.ok_or_else(|| ConfigError::Missing {
+        block: BLOCK.to_string(),
+        key: "port".to_string(),
+    })?;
+    // On the interface, any address it has; otherwise that of the main listener
+    if host.is_none() && listener.interface.is_none() {
+        host = Some(default_host.to_string());
+    }
+    if let Some(host) = host {
+        listener.address = Some(socket_addr("mqtt.listeners.listen", &host, listener.port)?.ip());
+    }
+    listener.name = name.unwrap_or_else(|| format!("MQTT clients on port {}", listener.port));
+    Ok(listener)
+}
+
 /// A number of bytes where 0 means no limit
-pub(crate) fn or_no_limit(max: u64) -> usize {
+pub fn or_no_limit(max: u64) -> usize {
     match max {
         0 => usize::MAX,
         max => usize::try_from(max).unwrap_or(usize::MAX),
@@ -1457,5 +1626,48 @@ mod tests {
             .parse::<BrokerConfig>()
             .unwrap_err();
         assert_eq!(err, ConfigError::UnbalancedBraces);
+    }
+
+    #[test]
+    fn reads_more_mqtt_listeners() {
+        let config: BrokerConfig = "mqtt {
+            listen: 127.0.0.1:1883
+            listeners: [
+              { port: 1884 }
+              { name: devices, listen: \"0.0.0.0:8883\", interface: eth0, wait: true,
+                tls { cert_file: a.pem, key_file: a.key, ca_file: ca.pem, verify: true }
+                authorization { password_file: users } }
+              { port: 1885, interface: eth1, unknown: 1 }
+            ]
+          }"
+        .parse()
+        .unwrap();
+
+        let mut local = MqttListenerConfig::new("MQTT clients on port 1884", 1884);
+        local.address = Some("127.0.0.1".parse().unwrap());
+        let mut devices = MqttListenerConfig::new("devices", 8883);
+        devices.address = Some("0.0.0.0".parse().unwrap());
+        devices.interface = Some("eth0".into());
+        devices.wait = true;
+        devices.tls = Some(TlsConfig::new("a.pem", "a.key", Some("ca.pem".into())));
+        devices.auth = Some(AuthConfig::password_file("users"));
+        let mut interface = MqttListenerConfig::new("MQTT clients on port 1885", 1885);
+        interface.interface = Some("eth1".into());
+        assert_eq!(config.mqtt.unwrap().listeners, [local, devices, interface]);
+        assert_eq!(config.ignored, ["mqtt.listeners.unknown"]);
+    }
+
+    #[test]
+    fn a_listener_that_would_be_less_restricted_than_asked_for_is_refused() {
+        for listener in [
+            "{ interface: eth0 }",
+            "{ port: 1884, no_auth_user: a }",
+            "{ port: 1884, tls { cert_file: a, key_file: b, ca_file: c, verify_and_map: true } }",
+            "1884",
+        ] {
+            let text = format!("mqtt {{ listeners: [ {listener} ] }}");
+            assert!(text.parse::<BrokerConfig>().is_err(), "{listener}");
+        }
+        assert!("mqtt { listeners: 1884 }".parse::<BrokerConfig>().is_err());
     }
 }

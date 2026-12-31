@@ -19,7 +19,8 @@ pub(crate) enum Value {
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub(crate) enum SyntaxError {
+#[non_exhaustive]
+pub enum SyntaxError {
     #[error("Unbalanced braces in configuration")]
     UnbalancedBraces,
 

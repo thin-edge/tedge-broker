@@ -1,25 +1,14 @@
 [default.extend-words]
 mosquitto = "mosquitto"
-hda = "hda"
-tegde = "tedge"
-OT = "OT"
-Robocorp = "Robocorp"
-Packagecloud = "Packagecloud"
-Gemfury = "Gemfury"
-JFrog = "JFrog"
-gost = "gost"
+anc = "anc"
+# A misspelled key, which the configuration has to refuse
+pasword = "pasword"
 
 [default]
 extend-ignore-identifiers-re = [
-    # ignore hexa data samples
-    "[0-9a-fA-F][0-9a-fA-F]"
+    # Hex data samples
+    "[0-9a-fA-F][0-9a-fA-F]",
 ]
 
 [files]
-extend-exclude = [
-    "**certificate.txt",
-    "**test_root_cert*.txt",
-    "**.crl",
-    "**.min.js"
-]
-
+extend-exclude = ["fuzz/seeds/**", "**/*.pem", "Cargo.lock"]

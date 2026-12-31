@@ -1,11 +1,8 @@
-//! Running as the user and group of system.toml
+//! Running as another user than root
 //!
-//! As mosquitto does with its `user` setting, tedge-broker started as root (as
-//! tedge-broker.service does) switches to the user and group that own
-//! thin-edge.io's files, `user` and `group` in system.toml (by default tedge),
-//! before it opens anything. So a device with a custom user needs no systemd
-//! override for the broker. Started as any other user (a systemd override of
-//! `User=`, `tedge run all`, a developer), it stays that user.
+//! As mosquitto does with its `user` setting, a broker started as root can switch to
+//! another user and group before it opens anything. So a service manager needs no
+//! setting for the user, and the directories of the broker are given to the user.
 
 use crate::state_dir::FORMAT_FILE;
 use crate::state_dir::LOCK_FILE;
@@ -27,63 +24,48 @@ use std::fs::Metadata;
 use std::fs::TryLockError;
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
-use tedge_config::SystemConfig;
-
-/// The user and group the broker switched to
-#[derive(Debug, PartialEq, Eq)]
-pub struct SwitchedTo {
-    pub user: String,
-    pub group: String,
-}
 
 /// Directories that could not be given to the user, with the reason
 pub type NotGiven = Vec<(Utf8PathBuf, std::io::Error)>;
 
-/// Switches to the user and group of system.toml if running as root. First gives
-/// `runtime_dir` to the user, creating it if needed, as only root can in /run, and
-/// `state_dir`. The broker is started even if that fails.
-pub fn switch_to_system_user(
-    config_dir: &Utf8Path,
-    runtime_dir: &Utf8Path,
+/// Switches to the user and group if running as root, and to nothing (`None`) otherwise.
+/// First gives them `runtime_dir`, creating it if needed, as only root can in /run, and
+/// `state_dir`. That they could not be given is no error, but returned.
+///
+/// This changes the whole process, so call it before threads or files of root's matter.
+pub fn switch_to_user(
+    user: &str,
+    group: &str,
+    runtime_dir: Option<&Utf8Path>,
     state_dir: Option<&Utf8Path>,
-) -> anyhow::Result<Option<(SwitchedTo, NotGiven)>> {
+) -> anyhow::Result<Option<NotGiven>> {
     if !Uid::effective().is_root() {
         return Ok(None);
     }
-    let system = SystemConfig::try_new(config_dir)
-        .with_context(|| format!("reading the user and group in {config_dir}/system.toml"))?;
-    let (uid, gid) = resolve(&system.user, &system.group)?;
-    // Root, a user of system.toml, keeps root
+    let (uid, gid) = resolve(user, group)?;
+    // Root, asked for by name, keeps root
     if uid.is_root() {
         return Ok(None);
     }
     let mut not_given = Vec::new();
-    if let Err(e) = give_runtime_dir(runtime_dir, uid, gid) {
-        not_given.push((runtime_dir.to_owned(), e));
+    if let Some((dir, Err(e))) = runtime_dir.map(|dir| (dir, give_runtime_dir(dir, uid, gid))) {
+        not_given.push((dir.to_owned(), e));
     }
     if let Some((dir, Err(e))) = state_dir.map(|dir| (dir, give_state_dir(dir, uid, gid))) {
         not_given.push((dir.to_owned(), e));
     }
-    switch(&system.user, uid, gid)?;
-    let to = SwitchedTo {
-        user: system.user,
-        group: system.group,
-    };
-    Ok(Some((to, not_given)))
+    switch(user, uid, gid)?;
+    Ok(Some(not_given))
 }
 
 fn resolve(user: &str, group: &str) -> anyhow::Result<(Uid, Gid)> {
     let uid = User::from_name(user)
-        .with_context(|| format!("looking up the user {user:?} of system.toml"))?
-        .with_context(|| {
-            format!("the user {user:?} does not exist (system.toml `user`, by default tedge)")
-        })?
+        .with_context(|| format!("looking up the user {user:?}"))?
+        .with_context(|| format!("the user {user:?} does not exist"))?
         .uid;
     let gid = Group::from_name(group)
-        .with_context(|| format!("looking up the group {group:?} of system.toml"))?
-        .with_context(|| {
-            format!("the group {group:?} does not exist (system.toml `group`, by default tedge)")
-        })?
+        .with_context(|| format!("looking up the group {group:?}"))?
+        .with_context(|| format!("the group {group:?} does not exist"))?
         .gid;
     Ok((uid, gid))
 }
@@ -103,8 +85,8 @@ fn give_runtime_dir(dir: &Utf8Path, uid: Uid, gid: Gid) -> std::io::Result<()> {
     give_tree(top, &meta, uid, gid, 0)
 }
 
-/// Gives the state directory to the user if another one had it: that of
-/// system.toml before it was changed, or of a systemd unit with `User=`. The files
+/// Gives the state directory to the user if another one had it: the one configured
+/// before, or that of a systemd unit with `User=`. The files
 /// are private, so the broker could not even start.
 fn give_state_dir(dir: &Utf8Path, uid: Uid, gid: Gid) -> std::io::Result<()> {
     let is_given = |meta: &Metadata| (meta.uid(), meta.gid()) == (uid.as_raw(), gid.as_raw());
@@ -114,7 +96,7 @@ fn give_state_dir(dir: &Utf8Path, uid: Uid, gid: Gid) -> std::io::Result<()> {
     }
     let top = open_nofollow(nix::fcntl::AT_FDCWD, dir.as_std_path(), OFlag::O_DIRECTORY)?;
     let meta = top.metadata()?;
-    // The user may be able to change tedge.toml, where the path is from, but must
+    // The user may be able to change the configuration, where the path is from, but must
     // not get any other directory by that
     if is_given(&meta) || open_nofollow(&top, FORMAT_FILE, OFlag::empty()).is_err() {
         return Ok(());
@@ -202,15 +184,9 @@ mod tests {
         if Uid::effective().is_root() {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
-        let dir = Utf8Path::from_path(dir.path()).unwrap();
-        std::fs::write(dir.join("system.toml"), "user = \"nobody\"\n").unwrap();
-        assert_eq!(
-            switch_to_system_user(dir, "/nonexistent/tedge-broker".into(), None)
-                .unwrap()
-                .map(|(to, _)| to),
-            None
-        );
+        assert!(switch_to_user("nobody", "nobody", None, None)
+            .unwrap()
+            .is_none());
     }
 
     /// Another owner that this user may give its files to: any, as root, or else
@@ -294,7 +270,7 @@ mod tests {
         give_state_dir(&state, uid, gid).unwrap();
         assert!(!state.exists());
 
-        // Not the state of a broker, whatever tedge.toml says
+        // Not the state of a broker, whatever the configuration says
         std::fs::create_dir_all(state.join("mqtt-queue")).unwrap();
         std::fs::write(state.join("mqtt-queue/1.seg"), "messages").unwrap();
         give_state_dir(&state, uid, gid).unwrap();
@@ -315,11 +291,9 @@ mod tests {
     #[test]
     fn names_a_missing_user_or_group() {
         let err = resolve("tedge-no-such-user", "root").unwrap_err();
-        assert!(format!("{err:#}")
-            .contains("\"tedge-no-such-user\" does not exist (system.toml `user`"));
+        assert!(format!("{err:#}").contains("\"tedge-no-such-user\" does not exist"));
         let root = User::from_uid(Uid::from_raw(0)).unwrap().unwrap().name;
         let err = resolve(&root, "tedge-no-such-group").unwrap_err();
-        assert!(format!("{err:#}")
-            .contains("\"tedge-no-such-group\" does not exist (system.toml `group`"));
+        assert!(format!("{err:#}").contains("\"tedge-no-such-group\" does not exist"));
     }
 }

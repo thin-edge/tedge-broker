@@ -1,54 +1,64 @@
 [package]
 name = "tedge_broker"
-description = "MQTT and NATS message broker for thin-edge.io, in place of mosquitto"
-version = { workspace = true }
-authors = { workspace = true }
-edition = { workspace = true }
-rust-version = { workspace = true }
-license = { workspace = true }
-homepage = { workspace = true }
-repository = { workspace = true }
+description = "MQTT and NATS message broker with JetStream for small devices, used by thin-edge.io"
+version = "0.1.0"
+authors = ["thin-edge.io team <info@thin-edge.io>"]
+edition = "2021"
+rust-version = "1.92"
+license = "Apache-2.0"
+homepage = "https://thin-edge.io"
+repository = "https://github.com/thin-edge/tedge-broker"
+keywords = ["mqtt", "nats", "jetstream", "broker", "iot"]
+categories = ["network-programming", "embedded"]
+include = [
+    "src/**",
+    "examples/**",
+    "tests/*.rs",
+    "README.md",
+    "COMPATIBILITY.md",
+    "LICENSE.txt",
+]
+default-run = "tedge-broker"
 
 [features]
-default = ["service"]
-# The thin-edge.io service: tedge.toml, the command line, the health status and
-# the system user. Without it, the crate is the broker alone, which builds and
-# runs on Windows too
-service = [
-    "dep:clap",
-    "dep:mqtt_channel",
-    "dep:tedge_api",
-    "dep:tedge_config",
-    "dep:tedge_utils",
-]
-# Entry points for the fuzz targets in fuzz/; never enabled in tedge itself
+default = ["cli"]
+# The tedge-broker program. A program that embeds the broker needs only the library:
+# default-features = false
+cli = ["dep:cap", "dep:clap", "dep:tracing-subscriber"]
+# Entry points for the fuzz targets in fuzz/; never enabled otherwise
 fuzzing = ["tokio/test-util"]
 
+[[bin]]
+name = "tedge-broker"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
-anyhow = { workspace = true }
-base64 = { workspace = true }
-bcrypt = { workspace = true }
-bytes = { workspace = true }
-camino = { workspace = true }
-clap = { workspace = true, optional = true }
-crc32fast = { workspace = true }
-fastrand = { workspace = true }
-httparse = { workspace = true }
-mqtt_channel = { workspace = true, optional = true }
+anyhow = "1.0"
+base64 = "0.22"
+bcrypt = { version = "0.19", default-features = false, features = ["alloc"] }
+bytes = "1.11"
+camino = "1.2"
+cap = { version = "0.1", optional = true }
+clap = { version = "4.5", features = ["cargo", "derive"], optional = true }
+crc32fast = "1.4"
+fastrand = "2.0"
+httparse = "1.9.3"
 # 64-bit atomics on targets without them, such as armv5te
-portable-atomic = { workspace = true }
-ring = { workspace = true }
-rustls = { workspace = true }
-rustls-native-certs = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
-sha1 = { workspace = true }
-tedge_api = { workspace = true, optional = true }
-tedge_config = { workspace = true, optional = true }
-tedge_utils = { workspace = true, optional = true, features = ["timestamp"] }
-thiserror = { workspace = true }
-time = { workspace = true, features = ["formatting", "parsing"] }
-tokio = { workspace = true, features = [
+portable-atomic = "1.15.0"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = [
+    "std",
+    "tls12",
+    "ring",
+] }
+rustls-native-certs = "0.8.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha1 = "0.10"
+thiserror = "2.0"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1.44", default-features = false, features = [
     "fs",
     "io-util",
     "macros",
@@ -58,29 +68,49 @@ tokio = { workspace = true, features = [
     "sync",
     "time",
 ] }
-tokio-rustls = { workspace = true }
-tokio-util = { workspace = true }
-tracing = { workspace = true }
-x509-parser = { workspace = true }
+tokio-rustls = { version = "0.26.4", default-features = false }
+tokio-util = { version = "0.7", features = ["codec"] }
+tracing = { version = "0.1", features = ["attributes"] }
+tracing-subscriber = { version = "0.3", features = [
+    "env-filter",
+    "time",
+], optional = true }
+x509-parser = "0.18"
 
 [target.'cfg(unix)'.dependencies]
-# getifaddrs (mqtt.external.bind.interface), madvise (pages), statfs and dir (the runtime
-# directory), getrlimit (the default of max_connections)
-nix = { workspace = true, features = ["dir", "fs", "mman", "net", "resource"] }
+# getifaddrs (listeners on an interface), madvise (pages), statfs and dir (the runtime
+# directory), getrlimit (the default of max_connections), setuid (privileges)
+nix = { version = "0.30", default-features = false, features = [
+    "dir",
+    "fs",
+    "mman",
+    "net",
+    "resource",
+    "user",
+] }
 
 [dev-dependencies]
-futures-util = { workspace = true }
-pretty_assertions = { workspace = true }
-rcgen = { workspace = true }
-tempfile = { workspace = true }
+futures-util = "0.3.25"
+pretty_assertions = "1.4.1"
+rcgen = { version = "0.14", features = ["pem", "zeroize"] }
+tempfile = "3.12"
 # To pause the time in tests of timeouts
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { version = "1.44", features = ["test-util"] }
 # A websocket client to test the listeners with
-tokio-tungstenite = { workspace = true }
+tokio-tungstenite = "0.28"
 
-[target.'cfg(unix)'.dev-dependencies]
-# Only where the `service` feature builds
-tedge_config = { workspace = true, features = ["test"] }
+[lints.clippy]
+get_first = "allow"
+uninlined_format_args = "allow"
 
-[lints]
-workspace = true
+[lints.rust]
+rust_2024_incompatible_pat = "deny"
+unsafe_code = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "z"
+panic = "unwind"
+strip = "symbols"
+overflow-checks = true

@@ -1,52 +1,75 @@
-//! tedge-broker: the thin-edge.io message broker, usable in place of mosquitto
+//! A message broker for MQTT and NATS clients on small devices
 //!
 //! It serves MQTT 3.1, 3.1.1 and 5, core NATS (publish/subscribe, wildcards,
 //! queue groups, request/reply, headers, no-responders) and JetStream
 //! (streams, consumers, key/value) on the same subjects.
 //! TLS, users, tokens, NKEYs, accounts and permissions follow nats-server.
 //!
-//! The broker itself depends on nothing of thin-edge.io and runs on every
-//! platform tokio supports, Windows included. What makes it a thin-edge.io
-//! service (tedge.toml, the command line, the health status, the system user)
-//! is in [service] and the modules only it uses, behind the `service` feature.
+//! It is the `tedge-broker` program, and a library for programs that run it in their
+//! own process, as thin-edge.io does:
+//!
+//! ```no_run
+//! # async fn example() -> anyhow::Result<()> {
+//! let mut config = tedge_broker::Config::local(
+//!     "127.0.0.1:4222".parse()?,
+//!     "127.0.0.1:1883".parse()?,
+//!     "/var/lib/broker".into(),
+//! );
+//! config.broker.max_connections = Some(100);
+//! let broker = tedge_broker::start(config).await?;
+//! // ... until the program ends
+//! broker.stop().await
+//! # }
+//! ```
+//!
+//! # What stays stable
+//!
+//! The types of [config] and the functions of this page and of [client] are for other
+//! programs. They change incompatibly only with a new minor version while the major one
+//! is 0. The types of the settings are `#[non_exhaustive]`: create them with their
+//! constructors and set the fields, so that new settings are not a breaking change.
+//! [store] is only public for the tools that test it.
 
 mod auth;
 pub mod client;
 mod conf;
-mod config;
+pub mod config;
 mod connections;
 mod files;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
-#[cfg(feature = "service")]
-pub mod health;
-#[cfg(feature = "service")]
 mod interface;
 mod jetstream;
 mod leaf;
 mod limits;
+mod local;
 mod mqtt;
+mod mqtt_listener;
 mod pages;
-pub use pages::release_startup_pages;
-#[cfg(all(feature = "service", unix))]
-mod privileges;
+#[cfg(unix)]
+pub mod privileges;
 mod protocol;
 mod runtime_dir;
 mod security;
 mod server;
-#[cfg(feature = "service")]
-mod service;
 mod state_dir;
-#[cfg(feature = "service")]
-pub use service::*;
+#[doc(hidden)]
 pub mod store;
 mod sublist;
 mod websocket;
 
+pub use local::InvalidTopic;
+pub use local::LocalClient;
+pub use local::LocalMessage;
+pub use local::LocalSubscription;
+pub use pages::release_startup_pages;
+
 use anyhow::Context;
 use camino::Utf8PathBuf;
 use config::BrokerConfig;
+use config::LeafConfig;
+use mqtt_listener::MqttListener;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -65,7 +88,12 @@ pub fn is_port_in_use(err: &anyhow::Error) -> bool {
 
 /// The broker's configuration
 #[derive(Debug)]
-pub struct Config(BrokerConfig, leaf::LeafConfig);
+#[non_exhaustive]
+pub struct Config {
+    pub broker: BrokerConfig,
+    /// The connections to NATS hubs, as a leaf node
+    pub leaf: LeafConfig,
+}
 
 impl Config {
     /// Reads a nats-server style configuration file
@@ -78,43 +106,33 @@ impl Config {
 
     fn parse(text: &str) -> anyhow::Result<Config> {
         let mut config = text.parse::<BrokerConfig>()?;
-        let leaf = leaf::LeafConfig::from_conf(text)?;
+        let leaf = LeafConfig::from_conf(text)?;
         // Read here rather than by BrokerConfig
         config
             .ignored
             .retain(|key| key != "leafnodes" && key != "leaf" && key != "jetstream.domain");
-        Ok(Config(config, leaf))
+        Ok(Config {
+            broker: config,
+            leaf,
+        })
     }
 
-    /// A broker for the local thin-edge.io components: NATS and MQTT on the
-    /// given addresses, without authentication, with JetStream and the MQTT
+    /// A broker for clients on the device: NATS and MQTT on the given addresses, without authentication, with JetStream and the MQTT
     /// state stored in `store_dir`, accepting messages as large as MQTT allows
     pub fn local(nats: SocketAddr, mqtt: SocketAddr, store_dir: Utf8PathBuf) -> Config {
-        Config(
-            BrokerConfig {
+        Config {
+            broker: BrokerConfig {
                 listen: nats,
                 max_payload: config::MQTT_MAX_PAYLOAD,
                 jetstream: Some(config::JetStreamConfig {
                     store_dir,
                     ..config::JetStreamConfig::default()
                 }),
-                mqtt: Some(config::MqttConfig {
-                    listen: mqtt,
-                    tls: None,
-                    auth: None,
-                    external: None,
-                    local_listener: None,
-                    websocket: None,
-                    max_keepalive: None,
-                    max_queued_messages: None,
-                    max_queued_bytes: None,
-                    max_total_queued_bytes: None,
-                    message_log: None,
-                }),
+                mqtt: Some(config::MqttConfig::new(mqtt)),
                 ..BrokerConfig::default()
             },
-            leaf::LeafConfig::default(),
-        )
+            leaf: LeafConfig::default(),
+        }
     }
 }
 
@@ -129,13 +147,14 @@ pub struct RunningBroker {
     leaf: Vec<tokio::task::JoinHandle<()>>,
     /// Locked until everything is stopped
     _state_dir: Option<state_dir::StateDir>,
-    #[cfg(feature = "service")]
-    health: Option<health::HealthResponder>,
 }
 
 /// Binds the listeners and starts serving clients
 pub async fn start(config: Config) -> anyhow::Result<RunningBroker> {
-    let Config(config, leaf_config) = config;
+    let Config {
+        broker: config,
+        leaf: leaf_config,
+    } = config;
     for key in config.ignored.iter().chain(&leaf_config.ignored) {
         warn!("Ignoring unsupported configuration: {key}");
     }
@@ -150,30 +169,9 @@ pub async fn start(config: Config) -> anyhow::Result<RunningBroker> {
         ),
         None => None,
     };
-    // As mosquitto's extra listeners: no credentials, only a client certificate
-    // when a CA is configured. They share the sessions and retained messages of
-    // the main listener
     let mut extra_listeners = Vec::new();
-    if let Some(mqtt) = config.mqtt.as_ref() {
-        for (listener, what) in [
-            (&mqtt.external, "external MQTT clients (mqtt.external.*)"),
-            (
-                &mqtt.local_listener,
-                "MQTT clients (broker.mqtt.listener.*)",
-            ),
-        ] {
-            let Some(listener) = listener else { continue };
-            let tls = listener
-                .tls
-                .as_ref()
-                .map(security::Tls::load)
-                .transpose()
-                .with_context(|| format!("Invalid TLS configuration for {what}"))?;
-            let bound = TcpListener::bind(listener.listen)
-                .await
-                .with_context(|| format!("Failed to listen for {what} on {}", listener.listen))?;
-            extra_listeners.push((bound, tls, listener.auth.clone(), what));
-        }
+    for listener in config.mqtt.iter().flat_map(|mqtt| &mqtt.listeners) {
+        extra_listeners.push(MqttListener::open(listener).await?);
     }
     let bind_websocket = |ws: Option<&config::WebsocketConfig>, what: &'static str| {
         let ws = ws.cloned();
@@ -221,16 +219,16 @@ pub async fn start(config: Config) -> anyhow::Result<RunningBroker> {
     // As mosquitto's extra listeners: only the users of their password file, or anyone
     let extra_listeners = extra_listeners
         .into_iter()
-        .map(|(bound, tls, auth, what)| {
+        .map(|listener| {
             let auth = security::Authenticator::new(
-                auth.as_ref(),
+                listener.config().auth.as_ref(),
                 None,
                 false,
                 &accounts,
                 security::Scope::MqttOwn,
             )
-            .with_context(|| format!("Invalid password file for {what}"))?;
-            anyhow::Ok((bound, tls, auth, what))
+            .with_context(|| format!("Invalid credentials for {}", listener.config().name))?;
+            anyhow::Ok((listener, auth))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     let auth = security::Authenticator::new(
@@ -321,13 +319,9 @@ pub async fn start(config: Config) -> anyhow::Result<RunningBroker> {
         .map(|(listener, (tls, auth))| {
             let mqtt = mqtt::Mqtt::new(broker.clone(), mqtt_state, mqtt_autosave, tls, auth);
             let mut tasks = vec![tokio::spawn(mqtt.clone().serve(listener, shutdown.clone()))];
-            for (listener, tls, auth, _) in extra_listeners {
-                tasks.push(tokio::spawn(mqtt.clone().serve_external(
-                    listener,
-                    tls,
-                    auth,
-                    shutdown.clone(),
-                )));
+            for (listener, auth) in extra_listeners {
+                let task = listener.serve(mqtt.clone(), auth, shutdown.clone());
+                tasks.push(tokio::spawn(task));
             }
             (mqtt, tasks)
         });
@@ -359,25 +353,15 @@ pub async fn start(config: Config) -> anyhow::Result<RunningBroker> {
         engine,
         leaf,
         _state_dir: state_dir,
-        #[cfg(feature = "service")]
-        health: None,
     })
 }
 
 impl RunningBroker {
-    #[cfg(feature = "service")]
-    /// Registers the broker as a service of the device, publishes its health
-    /// status, and answers health checks until it is stopped, as the other
-    /// thin-edge.io services do. Without MQTT, there is no status to keep.
-    pub fn publish_health(&mut self, health: health::ServiceHealth) {
-        let Some((mqtt, _)) = &self.mqtt else {
-            return;
-        };
-        if self.health.is_some() {
-            warn!("The health status of tedge-broker is already published");
-            return;
-        }
-        self.health = Some(health::HealthResponder::start(mqtt.clone(), health));
+    /// A client in this process, to publish and subscribe without a connection. `None`
+    /// if MQTT is off.
+    pub fn local_client(&self) -> Option<LocalClient> {
+        let (mqtt, _) = self.mqtt.as_ref()?;
+        Some(LocalClient::new(mqtt.clone()))
     }
 
     /// Completes if the broker can do its work no longer, with the reason: the
@@ -393,11 +377,6 @@ impl RunningBroker {
 
     /// Stops serving clients and saves the broker's state
     pub async fn stop(self) -> anyhow::Result<()> {
-        // While the clients are still connected, to tell them
-        #[cfg(feature = "service")]
-        if let Some(health) = self.health {
-            health.stop().await;
-        }
         self.shutdown.cancel();
         self.serve.await.context("Broker task failed")?;
         for task in self.websockets {
@@ -437,5 +416,39 @@ fn recent_dir(config: &config::JetStreamConfig) -> Option<Utf8PathBuf> {
             info!("Writing every queued and retained MQTT message to disk: {e:#}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_local_broker_accepts_messages_as_large_as_mqtt_allows() {
+        let local = Config::local(
+            "127.0.0.1:4222".parse().unwrap(),
+            "127.0.0.1:1883".parse().unwrap(),
+            "/tmp/broker".into(),
+        );
+        assert_eq!(local.broker.max_payload, 268_435_455);
+    }
+
+    #[test]
+    fn a_configuration_file_with_leafnodes_does_not_warn_about_them() {
+        let config = Config::parse(
+            "jetstream { store_dir: /tmp/js, domain: dev1 }\n\
+             leafnodes { remotes: [ { url: \"nats://hub:7422\" } ] }\n\
+             cluster { name: c }\n",
+        )
+        .unwrap();
+        assert_eq!(config.broker.ignored, vec!["cluster".to_string()]);
+        assert_eq!(config.leaf.domain.as_deref(), Some("dev1"));
+        assert_eq!(config.leaf.remotes.len(), 1);
+    }
+
+    #[test]
+    fn other_errors_are_not_reported_as_a_port_in_use() {
+        let err = anyhow::anyhow!("Invalid broker configuration");
+        assert!(!is_port_in_use(&err));
     }
 }

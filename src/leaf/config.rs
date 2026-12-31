@@ -1,5 +1,5 @@
 //! The leafnode settings: nats-server's `leafnodes { remotes: [...] }` block
-//! and `jetstream { domain }`, or the `broker.leaf.*` settings of tedge.toml
+//! and `jetstream { domain }`, or the settings of the program that embeds the broker
 
 use crate::conf;
 use crate::conf::Value;
@@ -14,6 +14,7 @@ pub(crate) const DEFAULT_RECONNECT: Duration = Duration::from_secs(1);
 const DEFAULT_TLS_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LeafConfig {
     /// The JetStream domain, from `jetstream { domain }`: the hub reaches
     /// this broker's JetStream API as `$JS.<domain>.API`
@@ -41,6 +42,7 @@ impl Default for LeafConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RemoteConfig {
     /// `nats://`, `tls://` or `nats-leaf://` URLs, tried in turn; they may
     /// carry `user:password@` or `token@`
@@ -58,6 +60,7 @@ pub struct RemoteConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RemoteTls {
     /// CA certificates to verify the hub with; the system's roots without it
     pub ca_file: Option<Utf8PathBuf>,
@@ -80,7 +83,29 @@ impl Default for RemoteTls {
     }
 }
 
+impl RemoteConfig {
+    /// A remote with this URL, which receives everything and to which everything is
+    /// sent, over TLS if the URL starts with `tls://`
+    pub fn new(url: &str) -> anyhow::Result<RemoteConfig> {
+        let tls = RemoteUrl::parse(url)?.tls;
+        Ok(RemoteConfig {
+            urls: vec![url.to_string()],
+            credentials: None,
+            tls: tls.then(RemoteTls::default),
+            imports: None,
+            deny_imports: Vec::new(),
+            deny_exports: Vec::new(),
+        })
+    }
+}
+
 impl LeafConfig {
+    /// Sets the JetStream domain, if it is a valid name for one
+    pub fn set_domain(&mut self, name: &str) -> anyhow::Result<()> {
+        self.domain = Some(domain(name)?);
+        Ok(())
+    }
+
     /// Whether there is anything for the leafnode support to do
     pub fn is_active(&self) -> bool {
         self.domain.is_some() || !self.remotes.is_empty()
