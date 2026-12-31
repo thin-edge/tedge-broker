@@ -8,4 +8,5 @@ what they gain.
 A person reads each report and decides on the fix, its release and its publication. AI agents
 may help with the analysis, but do not answer reports.
 
-There is no release yet, so only `main` gets fixes.
+Releases before 1.0 are previews: only `main` and the next release get fixes, not those that
+are out already.

@@ -3,7 +3,7 @@
 What operators, and programs that embed the broker, notice. Versions follow
 [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.1.0 (2027-01-01)
 
 The first version as a repository of its own: a broker for MQTT 5, 3.1.1 and 3.1, and for
 NATS with JetStream, key/value buckets, the object store and leaf nodes, as a program and as
@@ -24,5 +24,8 @@ a Rust library.
   - Some room is needed first for a stream that is small enough to have only one file, to
     purge a whole stream, and for what is stored for MQTT sessions and retained messages.
   - The system may refuse to remove a file on a full disk. This was seen on macOS (APFS) only.
-- **A stream may be missing after a start on a full disk**, until there is room and the broker
-  is started again. Its messages are not lost.
+- **A crash or a power cut can lose the last value of a key**, right after a new one was stored:
+  the old one may be gone from the disk before the new one is there. This affects key/value
+  buckets, and other streams with `max_msgs_per_subject` or rollups.
+- **Deleted messages can come back after a restart** if the system refused to remove a file, for
+  example because of an error of the disk.
