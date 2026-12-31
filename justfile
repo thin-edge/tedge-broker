@@ -35,15 +35,27 @@ windows:
 test *FILTER:
     cargo nextest run --locked --all-features --no-tests=warn {{ FILTER }}
 
-# The conformance suite against this broker. GO_TEST_FLAGS="-run TestMQTT5_" for a part,
-# and BROKER_NATS_BIN for the leaf node tests if nats-server is not in the PATH
-conformance:
+# The conformance suite against this broker. GO_TEST_FLAGS="-run TestMQTT5_" for a part
+conformance: nats-server
     cargo build --locked
-    tests/conformance/run.sh tedge-broker target/debug/tedge-broker
+    BROKER_NATS_BIN={{ justfile_directory() }}/.tools/nats-server tests/conformance/run.sh tedge-broker target/debug/tedge-broker
 
-# The same against a reference: `just reference nats /path/to/nats-server`, or mosquitto
-reference KIND BINARY:
-    tests/conformance/run.sh {{ KIND }} {{ BINARY }}
+# The same against a reference: `just reference nats` or `just reference mosquitto`
+reference KIND: nats-server
+    tests/conformance/run.sh {{ KIND }} "{{ if KIND == "nats" { ".tools/nats-server" } else { "$(command -v mosquitto)" } }}"
+
+# Installs the nats-server that the tests are for into .tools, from its tagged module
+nats-server:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=$(cat tests/nats-server-version)
+    if [ "$(.tools/nats-server --version 2> /dev/null)" != "nats-server: $version" ]; then
+        GOBIN="$PWD/.tools" go install "github.com/nats-io/nats-server/v2@$version"
+    fi
+
+# Tests that vanished or are skipped, compared with main
+guards BASE="origin/main":
+    scripts/check-guards.py {{ BASE }}
 
 # Rust version, dependencies and targets against those of thin-edge.io (needs the network)
 alignment *ARGS:

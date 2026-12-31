@@ -1,0 +1,8 @@
+# Tests that were removed, renamed or skipped, with the reason: read by
+# scripts/check-guards.py. Entries can go once they are on main.
+
+[tests]
+# name_of_the_test = "Why it is gone, and which test covers the same now"
+
+[skipped]
+# "tests/conformance/some_test.go" = "Why more is skipped or relaxed in this file"

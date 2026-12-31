@@ -35,6 +35,7 @@ for platform in $platforms; do
     fi
     image=tedge-broker-bench:$arch
     docker buildx build --platform "$platform" --load -t "$image" \
+        --build-arg "NATS_SERVER_VERSION=$(cat "$root/tests/nats-server-version")" \
         "$here"
     out=$here/results/$arch
     mkdir -p "$out"

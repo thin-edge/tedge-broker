@@ -1,0 +1,43 @@
+name: report
+
+# Opens an issue when a scheduled run on main fails, as nobody looks at those
+
+on:
+  workflow_run:
+    workflows: [ci, targets, conformance, evidence, fuzz, alignment]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  failed:
+    name: Report a failed scheduled run
+    if: github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          URL: ${{ github.event.workflow_run.html_url }}
+          NAME: ${{ github.event.workflow_run.name }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          case $NAME in
+            conformance) skill=fix-conformance ;;
+            fuzz) skill=triage-fuzz-crash ;;
+            alignment | ci) skill=update-dependencies ;;
+            *) skill=check-performance ;;
+          esac
+          {
+            echo "[The scheduled run]($URL) of \`$NAME\` failed at $COMMIT, in:"
+            echo
+            gh run view "$RUN" --json jobs --jq '.jobs[] | select(.conclusion == "failure") | "- \(.name)"'
+            echo
+            echo "The skill \`$skill\` is the likely one. If this is a way to attack a broker, continue in private: SECURITY.md."
+          } > "$RUNNER_TEMP/text.md"
+          scripts/open-issue.sh "The scheduled $NAME run fails" "$RUNNER_TEMP/text.md"

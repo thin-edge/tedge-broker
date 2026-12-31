@@ -7,3 +7,5 @@ fuzz/Cargo.lock
 *.log
 .DS_Store
 .claude/settings.local.json
+.tools/
+__pycache__/

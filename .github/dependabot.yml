@@ -1,0 +1,23 @@
+version: 2
+updates:
+  # The versions follow thin-edge.io (scripts/check-alignment.py), so only security updates
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+  # The clients that the tests use
+  - package-ecosystem: gomod
+    directories: [/tests/conformance, /tests/bench]
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

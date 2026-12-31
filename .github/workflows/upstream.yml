@@ -1,0 +1,37 @@
+name: upstream
+
+# Opens an issue when nats-server has a release that docs/upstream.md does not cover
+
+on:
+  schedule:
+    - cron: "11 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  nats-server:
+    name: New release of nats-server
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare with the version the broker is tested against
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ours=$(cat tests/nats-server-version)
+          latest=$(gh release view --repo nats-io/nats-server --json tagName --jq .tagName)
+          echo "tested against $ours, latest $latest" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$(printf '%s\n' "$ours" "$latest" | sort -V | tail -n 1)" != "$ours" ] || exit 0
+          title="nats-server $latest is out"
+          # Once is enough: no comment every day
+          if gh issue list --state all --limit 500 --json title --jq '.[].title' | grep -qxF "$title"; then exit 0; fi
+          cat > "$RUNNER_TEMP/text.md" <<EOF
+          The broker is tested against $ours. [Release notes](https://github.com/nats-io/nats-server/releases/tag/$latest)
+
+          Follow the skill \`upstream-sync\`: every change of the release gets a decision in \`docs/upstream.md\`.
+          EOF
+          scripts/open-issue.sh "$title" "$RUNNER_TEMP/text.md"

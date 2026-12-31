@@ -44,6 +44,22 @@ jobs:
         run: cargo doc --locked --no-deps --no-default-features
       - run: scripts/check-embeddable.sh
 
+  guards:
+    name: No test vanished
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Compare with the base
+        # With the script of the base, which the change cannot have adapted
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE:scripts/check-guards.py" > "$RUNNER_TEMP/check-guards.py"
+          python3 "$RUNNER_TEMP/check-guards.py" "$BASE"
+
   test:
     name: Unit tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

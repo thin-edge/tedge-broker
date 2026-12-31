@@ -95,8 +95,8 @@ just check            # formatting, lints and unit tests: before every commit
 just conformance      # the same tests against this broker and the reference brokers
 ```
 
-[docs/design.md](docs/design.md) describes how the broker works, and `just --list` shows
-the other tasks.
+[AGENTS.md](AGENTS.md) has the rules, for people as much as for the AI agents that maintain
+the broker. [docs/design.md](docs/design.md) describes how it works.
 
 ## License
 

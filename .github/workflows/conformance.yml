@@ -34,8 +34,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # nats-server release the suite is pinned to for pull requests and pushes
-  NATS_SERVER_VERSION: v2.15.3
   # schedule, and workflow_dispatch unless unticked: test against the latest upstream releases
   UPSTREAM: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.upstream) }}
 
@@ -131,7 +129,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MATRIX_BROKER: ${{ matrix.broker }}
         run: |
-          version="$NATS_SERVER_VERSION"
+          version=$(cat ../nats-server-version)
           if [ "$UPSTREAM" = true ]; then
             version=$(gh release view --repo nats-io/nats-server --json tagName --jq .tagName)
           fi

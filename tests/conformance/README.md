@@ -17,7 +17,7 @@ You need Go (the version in `go.mod`), and the brokers to test:
 
 - tedge-broker: `cargo build`.
 - nats-server: a release binary from <https://github.com/nats-io/nats-server/releases>
-  (CI pins 2.15.3).
+  (`tests/nats-server-version` has the one CI uses; `just conformance` installs it).
 - mosquitto: from your distribution (`apt install mosquitto`, `brew install mosquitto`).
   Only the MQTT tiers run against it.
 

@@ -61,7 +61,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NATS_SERVER_VERSION: v2.15.3
   CYCLES: ${{ inputs.cycles || '20' }}
   SOAK: ${{ inputs.soak || (contains(github.event.head_commit.message, '[long]') && '320m') || (github.event_name == 'push' && '20m') || '60m' }}
 
@@ -150,6 +149,7 @@ jobs:
           else
             dl="$RUNNER_TEMP/nats"
             mkdir -p "$dl"
+            NATS_SERVER_VERSION=$(cat "$GITHUB_WORKSPACE/tests/nats-server-version")
             gh release download "$NATS_SERVER_VERSION" --repo nats-io/nats-server --dir "$dl" \
               --pattern "nats-server-$NATS_SERVER_VERSION-linux-amd64.tar.gz" --pattern SHA256SUMS
             (cd "$dl" && sha256sum --check --ignore-missing --strict SHA256SUMS)
@@ -236,6 +236,7 @@ jobs:
           sudo systemctl disable --now mosquitto || true
           dl="$RUNNER_TEMP/nats"
           mkdir -p "$dl"
+          NATS_SERVER_VERSION=$(cat "$GITHUB_WORKSPACE/tests/nats-server-version")
           gh release download "$NATS_SERVER_VERSION" --repo nats-io/nats-server --dir "$dl" \
             --pattern "nats-server-$NATS_SERVER_VERSION-linux-$ARCH.tar.gz" --pattern SHA256SUMS
           (cd "$dl" && sha256sum --check --ignore-missing --strict SHA256SUMS)
