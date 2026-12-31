@@ -609,6 +609,39 @@ func TestLeaf_HubPermissions(t *testing.T) {
 	}
 }
 
+// `*` in a deny rule of the hub stands for one token: a local subscription
+// that reaches further is announced, and gets what the rule does not deny.
+func TestLeaf_HubDenyRulesLeaveWiderSubscriptions(t *testing.T) {
+	requireTier(t, "leaf")
+	top := `authorization { users: [
+  {user: leaf, password: pw, permissions: {publish: ">", subscribe: {deny: ["cmd.*"]}}},
+  {user: app, password: pw}
+] }
+`
+	hub := startHub(t, "", top)
+	leaf := startLeaf(t, fmt.Sprintf("url: \"nats://leaf:pw@127.0.0.1:%d\"", hub.leafPort), "")
+	hnc := hub.connect(t, nats.UserInfo("app", "pw"))
+	lnc := mustNATS(t, leaf)
+	wider, _ := lnc.SubscribeSync("cmd.>")
+	lnc.Flush()
+
+	var m *nats.Msg
+	deadline := time.Now().Add(15 * time.Second)
+	for m == nil && time.Now().Before(deadline) {
+		hnc.Publish("cmd.a", []byte("denied"))
+		hnc.Publish("cmd.a.b", []byte("ok"))
+		m, _ = wider.NextMsg(200 * time.Millisecond)
+	}
+	if m == nil {
+		t.Fatal("cmd.a.b did not reach the leaf")
+	}
+	for ; m != nil; m, _ = wider.NextMsg(300 * time.Millisecond) {
+		if m.Subject != "cmd.a.b" {
+			t.Fatalf("the leaf got %s, which the hub denies", m.Subject)
+		}
+	}
+}
+
 // A hub that stops reading (a hung hub, a half-open connection) is dropped
 // after the write deadline (10s in nats-server), and the leaf connects again;
 // its local clients are served all along. The hub is a fake that sends INFO,

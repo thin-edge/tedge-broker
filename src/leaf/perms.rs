@@ -11,7 +11,8 @@
 //! - a subscription is announced when an `import` allow pattern matches it or,
 //!   for one with wildcards, when it matches an allow pattern (`>` is announced
 //!   to a hub that allows `down.>`; the hub sends only what it allows), and no
-//!   deny pattern matches it;
+//!   deny pattern covers all of it (`cmd.>` is announced to a hub that denies
+//!   `cmd.*`, which leaves `cmd.a.b`);
 //! - a message is sent when an `export` allow pattern matches its subject and
 //!   no deny pattern does.
 //!
@@ -19,6 +20,7 @@
 //! such an entry is treated as a pattern that matches nothing.
 
 use crate::jetstream::api::subject_matches;
+use crate::security::covers;
 use bytes::Bytes;
 use serde_json::Value;
 
@@ -57,7 +59,7 @@ impl HubPermissions {
             allow.iter().any(|a| subject_matches(a, subject))
                 || (has_wildcard(subject) && allow.iter().any(|a| subject_matches(subject, a)))
         });
-        allowed && !p.deny.iter().any(|d| subject_matches(d, subject))
+        allowed && !p.deny.iter().any(|d| covers(d, subject))
     }
 
     /// Whether a message the hub sends on `subject` is denied to the leaf
@@ -170,5 +172,16 @@ mod tests {
         assert!(!p.may_import(b"secret.x"));
         assert!(p.may_export(b"a.b"));
         assert!(!p.may_export(b"secret.x"));
+    }
+
+    #[test]
+    fn a_denied_wildcard_leaves_subscriptions_that_reach_further() {
+        let p = perms(json!({"import": {"deny": ["cmd.*"]}}));
+        assert!(p.may_import(b"cmd.>"));
+        assert!(p.may_import(b"cmd.*.x"));
+        assert!(!p.may_import(b"cmd.*"));
+        assert!(!p.may_import(b"cmd.a"));
+        assert!(p.denies_import(b"cmd.a"));
+        assert!(!p.denies_import(b"cmd.a.b"));
     }
 }

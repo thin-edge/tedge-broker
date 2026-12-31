@@ -36,6 +36,9 @@ pub(crate) struct Limits {
     pub recent: u64,
     /// The most that a connection reads at a time
     pub read: usize,
+    /// The longest `CONNECT` of a NATS client that logs in with a JWT. Every
+    /// client may send that before it has logged in; nats-server allows 64 KiB
+    pub connect: usize,
 }
 
 impl Default for Limits {
@@ -54,6 +57,7 @@ impl Limits {
             storing: (ram / 64).clamp(256 * KIB, 4 * MIB) as usize,
             recent: (ram / 64).clamp(256 * KIB, 4 * MIB),
             read: (session / 64).clamp(4 * KIB, 64 * KIB) as usize,
+            connect: (ram / 2048).clamp(4 * KIB, 64 * KIB) as usize,
         }
     }
 
@@ -287,6 +291,7 @@ mod tests {
         assert_eq!(limits.sessions, 1056 * KIB);
         assert_eq!(limits.pending, 528 * KIB);
         assert_eq!(limits.read, 8448);
+        assert_eq!(limits.connect, 16896);
         assert_eq!(packet_size_for(33 * super::MIB), 4224 * KIB);
 
         assert_eq!(for_mib(256).session, 4 * MIB);
@@ -299,6 +304,7 @@ mod tests {
             storing: 4 * MIB,
             recent: 4 * super::MIB,
             read: 64 * KIB,
+            connect: 64 * KIB,
         };
         assert_eq!(for_mib(1024), large);
         // From there on, only the sum grows
@@ -313,6 +319,7 @@ mod tests {
         assert_eq!(limits.session, 256 * KIB);
         assert_eq!(limits.sessions, 512 * KIB);
         assert_eq!(limits.read, 4 * KIB);
+        assert_eq!(limits.connect, 4 * KIB);
         assert_eq!(packet_size_for(super::MIB), MIB);
     }
 

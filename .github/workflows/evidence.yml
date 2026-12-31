@@ -394,7 +394,7 @@ jobs:
           name: tedge-broker-armv7-unknown-linux-musleabihf
           path: ${{ runner.temp }}/broker
       - name: Keep the kernel of the device
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cache/tedge-vdevice
           key: vdevice-${{ hashFiles('tests/bench/vdevice.sh') }}

@@ -1,6 +1,6 @@
-# A person has to approve changes of these files: with them, a change could approve itself.
-# For the rest, the checks and a review by a second agent decide, as long as the
-# settings of the branch do not ask for more.
+# Who is asked about changes of these files. A person has to approve those that weaken a
+# check or a rule, as with them a change could approve itself, and what is published. For
+# everything else the checks and a review by a second agent decide, see AGENTS.md.
 
 # The rules, and what agents are told
 /AGENTS.md                  @reubenmiller
@@ -17,20 +17,6 @@
 /rust-toolchain.toml        @reubenmiller
 /tests/removed.toml         @reubenmiller
 /tests/bench/*.sh           @reubenmiller
-
-# What loses messages if it is wrong
-/src/store/                 @reubenmiller
-/src/state_dir.rs           @reubenmiller
-/src/runtime_dir.rs         @reubenmiller
-/src/mqtt/journal.rs        @reubenmiller
-/src/mqtt/message_log.rs    @reubenmiller
-/src/mqtt/retained.rs       @reubenmiller
-/src/mqtt/snapshot.rs       @reubenmiller
-
-# Who may log in, and what they may do
-/src/auth/                  @reubenmiller
-/src/security.rs            @reubenmiller
-/src/privileges.rs          @reubenmiller
 
 # What is published
 /CHANGELOG.md               @reubenmiller

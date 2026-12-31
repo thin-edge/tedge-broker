@@ -45,6 +45,7 @@ NATS is a full part of the broker: there is no build without it.
 | `just test <filter>` | Some of the unit tests | seconds |
 | `just conformance` | Every compatibility test against this broker | 2 min |
 | `just reference nats` | The same against nats-server; also `mosquitto` | 2 min |
+| `just compare <test>` | A few of these tests against nats-server and this broker, with what failed | seconds |
 | `just windows` | Compiles everything for Windows | 1 min |
 | `just alignment` | Compares with thin-edge.io (needs the network) | seconds |
 | `just size` | Size of the release build against its limit | 2 min |
@@ -53,11 +54,12 @@ NATS is a full part of the broker: there is no build without it.
 | `just guards` | Tests that vanished or are skipped, compared with `main` | seconds |
 
 `just conformance` and `just reference` install the pinned nats-server into `.tools/` when
-it is missing. `GO_TEST_FLAGS="-run TestLeaf_" just conformance` runs a part. Run one suite
+it is missing. Go downloads the newer Go it may need by itself. `GO_TEST_FLAGS="-run TestLeaf_" just conformance` runs a part. Run one suite
 at a time: some tests measure time, and fail on a busy machine.
 
 Power cuts, flash wear, soak and benchmarks need Linux: start the `evidence` workflow for
-your branch with `gh workflow run evidence.yml --ref <branch>`.
+your branch with `gh workflow run evidence.yml --ref <branch>`. The unit tests on macOS
+run after the merge (`macos.yml`), as there are too few runners.
 
 Every test uses free ports. **Never start a broker on 1883, 8883 or 4222**, and never stop
 processes that you did not start: the machine may run a real thin-edge.io.
@@ -68,21 +70,34 @@ processes that you did not start: the machine may run a real thin-edge.io.
 2. Work on a branch, and open a pull request. Nobody pushes to `main`.
 3. Write the test first, see it fail for the expected reason, then fix the code. A test of
    behavior that clients see belongs into `tests/conformance`, and **has to pass
-   against the reference broker first**.
+   against the reference broker first**. The test and the fix are one commit.
 4. Keep the change to one purpose, in the style of the code around it: comments say why,
    log messages and errors tell an operator what to do. Update COMPATIBILITY.md and
    `docs/` in the same change.
 5. Run `just check`, and what the skill asks for. Report what you ran, with the result,
-   and what you did not run.
-6. Commit with `git commit -s`, and [Conventional Commits](https://www.conventionalcommits.org)
+   and what you did not run. CHANGELOG.md is written for a release, from the pull requests:
+   say in yours what users notice.
+6. Get an independent review with the skill `review-change` for everything but documentation
+   and dependencies. Corrections get one too, until a round finds nothing to fix. Only then
+   start what takes long, such as `evidence`, fuzzing and whole suites, with nothing else
+   running on the machine: load makes tests fail that depend on time.
+7. Commit with `git commit -s`, and [Conventional Commits](https://www.conventionalcommits.org)
    as the message.
+8. Merge your pull request yourself, with a merge commit, once
+   - all required checks are green for its last commit,
+   - the last round of the review found nothing to fix, and the pull request says so,
+   - what the skill asks for has passed, such as `evidence` for a change of the storage: the
+     required checks do not include it,
+   - and it is none of the changes below that a person has to approve.
+
+   Look at the checks of `main` afterwards. If one fails, fix it or revert the change first.
 
 ### What an agent must not do
 
-- Approve or merge its own change, or ask another agent to do so against a failing check.
+- Merge against a failing or missing check, or change the settings of the repository to do so.
 - Make a check pass by weakening it. Removing or skipping a test, relaxing an assertion,
   raising a limit or a timeout, `#[allow]`, and changes to workflows, `scripts/`, this file or
-  the skills need the approval of a person (`.github/CODEOWNERS`). `just guards`
+  the skills need the approval of a person (`.github/CODEOWNERS`), as no check can tell. `just guards`
   lists what counts. If a test is wrong, say why, and show it against the reference.
 - Retry a test that fails now and then until it passes. Find the reason: this is where bugs
   that lose messages show first.

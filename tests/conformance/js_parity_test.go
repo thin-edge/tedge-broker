@@ -746,3 +746,422 @@ func TestJSParity_OverlapAndExpectedSequence(t *testing.T) {
 		t.Errorf("the expected sequence: %v", err)
 	}
 }
+
+// The account info counts what the streams of the account reserve with
+// max_bytes, from their creation to their deletion.
+func TestJSParity_ReservedStorage(t *testing.T) {
+	requireTier(t, "js-parity")
+	nc := connectNATS(t)
+	js, ctx := newJS(t, nc)
+	reserved := func() int64 {
+		t.Helper()
+		info, err := js.AccountInfo(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int64(info.ReservedStore)
+	}
+	before := reserved()
+	expect := func(when string, want int64) {
+		t.Helper()
+		if got := reserved() - before; got != want {
+			t.Errorf("%s: %d bytes reserved, want %d", when, got, want)
+		}
+	}
+	unlimited := uniq("RSU")
+	createStream(t, js, ctx, jetstream.StreamConfig{Name: unlimited})
+	expect("a stream without max_bytes", 0)
+	cfg := jetstream.StreamConfig{Name: uniq("RSL"), MaxBytes: 1 << 20}
+	createStream(t, js, ctx, cfg)
+	expect("a stream with max_bytes", 1<<20)
+	cfg.MaxBytes = 3 << 20
+	if _, err := js.UpdateStream(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	expect("max_bytes raised by an update", 3<<20)
+	if err := js.DeleteStream(ctx, cfg.Name); err != nil {
+		t.Fatal(err)
+	}
+	expect("the stream deleted", 0)
+}
+
+// An interest stream keeps a message whose last delivery got no ack: nobody
+// took it. That others are done with it, that the consumer changes or that it
+// asks for messages again makes no difference.
+func TestJSParity_InterestKeepsWhatNobodyAcknowledged(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	explicit := jetstream.ConsumerConfig{AckPolicy: jetstream.AckExplicitPolicy, AckWait: 300 * time.Millisecond, MaxDeliver: 1}
+	for what, then := range map[string]func(s jetstream.Stream, a jetstream.Consumer){
+		"another consumer": func(jetstream.Stream, jetstream.Consumer) {},
+		"an update": func(s jetstream.Stream, _ jetstream.Consumer) {
+			cfg := explicit
+			cfg.Durable, cfg.MaxDeliver = "a", 5
+			if _, err := s.UpdateConsumer(ctx, cfg); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"another pull": func(_ jetstream.Stream, a jetstream.Consumer) {
+			if m, err := a.Next(jetstream.FetchMaxWait(200 * time.Millisecond)); err == nil {
+				t.Errorf("delivered again: %s", m.Data())
+			}
+		},
+	} {
+		name := uniq("PIK")
+		s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Retention: jetstream.InterestPolicy})
+		consumer := func(durable string, cfg jetstream.ConsumerConfig) jetstream.Consumer {
+			cfg.Durable = durable
+			c, err := s.CreateConsumer(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+		a := consumer("a", explicit)
+		b := consumer("b", jetstream.ConsumerConfig{AckPolicy: jetstream.AckExplicitPolicy})
+		publishN(t, js, name, 2)
+		for i := 0; i < 2; i++ {
+			m, err := a.Next(jetstream.FetchMaxWait(5 * time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 {
+				if err := m.DoubleAck(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		waitFor(t, "the first message to be given up", func() bool {
+			info, err := a.Info(ctx)
+			return err == nil && info.NumAckPending == 0
+		})
+		then(s, a)
+		for i := 0; i < 2; i++ {
+			m, err := b.Next(jetstream.FetchMaxWait(5 * time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.DoubleAck(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The second one shows that what was consumed is gone
+		waitFor(t, what+": the second message to be removed", func() bool { return streamState(t, s).Msgs == 1 })
+		if first := streamState(t, s).FirstSeq; first != 1 {
+			t.Errorf("%s: message %d is left, want the first one", what, first)
+		}
+	}
+}
+
+// The filter of a source has to be a valid subject, when the stream is
+// created and when it is updated.
+func TestJSParity_SourceFiltersAreChecked(t *testing.T) {
+	requireTier(t, "js-parity")
+	nc := connectNATS(t)
+	js, ctx := newJS(t, nc)
+	origin := uniq("SFO")
+	createStream(t, js, ctx, jetstream.StreamConfig{Name: origin, Subjects: []string{origin + ".>"}})
+	name := uniq("SF")
+	request := func(op, filter string) string {
+		t.Helper()
+		// By hand: nats.go would refuse some of them itself
+		body := fmt.Sprintf(`{"name":%q,"retention":"limits","storage":"file","num_replicas":1,"max_consumers":-1,"max_msgs":-1,"max_bytes":-1,"max_msgs_per_subject":-1,"sources":[{"name":%q,"filter_subject":%q}]}`, name, origin, filter)
+		reply, err := nc.Request("$JS.API.STREAM."+op+"."+name, []byte(body), 2*time.Second)
+		if err != nil {
+			t.Fatalf("%s with filter %q: %v", op, filter, err)
+		}
+		return string(reply.Data)
+	}
+	invalid := []string{origin + "..x", origin + " x", origin + ".>.x", "." + origin, origin + "."}
+	for _, filter := range invalid {
+		if reply := request("CREATE", filter); !strings.Contains(reply, `"err_code":10145`) {
+			t.Errorf("create with filter %q: %s", filter, reply)
+		}
+	}
+	if reply := request("CREATE", origin+".a"); strings.Contains(reply, `"error"`) {
+		t.Fatalf("create with a valid filter: %s", reply)
+	}
+	for _, filter := range invalid {
+		if reply := request("UPDATE", filter); !strings.Contains(reply, `"err_code":10145`) {
+			t.Errorf("update to filter %q: %s", filter, reply)
+		}
+	}
+	s, err := js.Stream(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.CachedInfo().Config.Sources[0].FilterSubject; got != origin+".a" {
+		t.Errorf("filter after refused updates: %q", got)
+	}
+	for what, tc := range map[string]struct {
+		cfg  jetstream.StreamConfig
+		code int
+	}{
+		"transform of a source": {jetstream.StreamConfig{Sources: []*jetstream.StreamSource{{Name: origin, SubjectTransforms: []jetstream.SubjectTransformConfig{{Source: origin + " x", Destination: "x"}}}}}, 10145},
+		"transform of a mirror": {jetstream.StreamConfig{Mirror: &jetstream.StreamSource{Name: origin, SubjectTransforms: []jetstream.SubjectTransformConfig{{Source: origin + " x", Destination: "x"}}}}, 10151},
+		"filter of a mirror":    {jetstream.StreamConfig{Mirror: &jetstream.StreamSource{Name: origin, FilterSubject: origin + " x"}}, 10049},
+	} {
+		tc.cfg.Name = uniq("SFT")
+		_, err := js.CreateStream(ctx, tc.cfg)
+		expectErrCode(t, what, err, tc.code)
+	}
+}
+
+// A message that was delivered max_deliver times is no longer waiting for
+// its ack once the last ack wait is over, whether or not someone pulls. It
+// stays in the stream, also in one that removes what was consumed.
+func TestJSParity_LastDeliveryIsNotAcknowledged(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	for _, retention := range []jetstream.RetentionPolicy{jetstream.LimitsPolicy, jetstream.InterestPolicy, jetstream.WorkQueuePolicy} {
+		name := uniq("PLD")
+		s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Retention: retention})
+		c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckExplicitPolicy, AckWait: 300 * time.Millisecond, MaxDeliver: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publishN(t, js, name, 1)
+		for i := 1; i <= 2; i++ {
+			m, err := c.Next(jetstream.FetchMaxWait(5 * time.Second))
+			if err != nil {
+				t.Fatalf("%v: delivery %d: %v", retention, i, err)
+			}
+			if meta, _ := m.Metadata(); meta.NumDelivered != uint64(i) {
+				t.Fatalf("%v: delivery %d is numbered %d", retention, i, meta.NumDelivered)
+			}
+		}
+		waitFor(t, fmt.Sprintf("%v: the message no longer to wait for its ack", retention), func() bool {
+			info, err := c.Info(ctx)
+			return err == nil && info.NumAckPending == 0
+		})
+		if msgs := streamState(t, s).Msgs; msgs != 1 {
+			t.Errorf("%v: %d messages in the stream, want the one that was not acknowledged", retention, msgs)
+		}
+	}
+}
+
+// Under ack_policy all, only an ack acknowledges the messages before: one
+// that is removed from the stream does not.
+func TestJSParity_RemovedMessagesAcknowledgeNoOthers(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	name := uniq("PRA")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Subjects: []string{name + ".*"}})
+	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckAllPolicy, AckWait: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range []string{"a", "a", "a", "b", "a", "a"} {
+		publishN(t, js, name+"."+subject, 1)
+	}
+	if got := fetchSeqs(t, c, 1); fmt.Sprint(got) != "[1]" {
+		t.Fatalf("delivered %v, want [1]", got)
+	}
+	batch, err := c.Fetch(5, jetstream.FetchMaxWait(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range batch.Messages() {
+	}
+	expectAckPending := func(when string, want int) {
+		t.Helper()
+		n := -1
+		eventually(2*time.Second, func() bool {
+			if info, err := c.Info(ctx); err == nil {
+				n = info.NumAckPending
+			}
+			return n == want
+		})
+		if n != want {
+			t.Errorf("%s: %d messages wait for an ack, want %d", when, n, want)
+		}
+	}
+	expectAckPending("after the ack of the first of six", 5)
+	if err := s.Purge(ctx, jetstream.WithPurgeSubject(name+".b")); err != nil {
+		t.Fatal(err)
+	}
+	expectAckPending("after a purge of the fourth", 4)
+	if err := s.DeleteMsg(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	expectAckPending("after the fifth was deleted", 3)
+	var again []uint64
+	deadline := time.Now().Add(10 * time.Second)
+	for len(again) < 3 && time.Now().Before(deadline) {
+		m, err := c.Next(jetstream.FetchMaxWait(time.Second))
+		if err != nil {
+			continue
+		}
+		meta, _ := m.Metadata()
+		again = append(again, meta.Sequence.Stream)
+	}
+	if fmt.Sprint(again) != "[2 3 6]" {
+		t.Errorf("delivered again: %v, want [2 3 6]", again)
+	}
+}
+
+// A message that is deleted before a last_per_subject consumer came to it is
+// left out, and those after it are delivered.
+func TestJSParity_LastPerSubjectGoesOnAfterDeletedMessages(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	name := uniq("PLP")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Subjects: []string{name + ".*"}})
+	for i := 1; i <= 6; i++ {
+		publishN(t, js, fmt.Sprintf("%s.%d", name, i), 1)
+	}
+	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverLastPerSubjectPolicy, FilterSubject: name + ".*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seq := range []uint64{2, 3, 5} {
+		if err := s.DeleteMsg(ctx, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One request: those after it would hide that it stalled
+	batch, err := c.Fetch(3, jetstream.FetchMaxWait(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []uint64
+	for m := range batch.Messages() {
+		meta, _ := m.Metadata()
+		got = append(got, meta.Sequence.Stream)
+		m.Ack()
+	}
+	if fmt.Sprint(got) != "[1 4 6]" {
+		t.Errorf("delivered %v, want [1 4 6]", got)
+	}
+}
+
+// A purge of other subjects leaves what is to be delivered again alone.
+func TestJSParity_PurgeKeepsRedeliveriesOfOtherSubjects(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	name := uniq("PPR")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Subjects: []string{name + ".*"}})
+	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range []string{"keep", "purge", "keep", "purge"} {
+		publishN(t, js, name+"."+subject, 1)
+	}
+	batch, err := c.Fetch(4, jetstream.FetchMaxWait(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range batch.Messages() {
+		if err := m.Nak(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // nothing tells when the naks have arrived
+	if err := s.Purge(ctx, jetstream.WithPurgeSubject(name+".purge")); err != nil {
+		t.Fatal(err)
+	}
+	if got := fetchSeqs(t, c, 2); fmt.Sprint(got) != "[1 3]" {
+		t.Errorf("delivered again after the purge: %v, want [1 3]", got)
+	}
+}
+
+// fetchSeqs reads and acknowledges n messages, or as many as come within a
+// few seconds, and returns their stream sequences.
+func fetchSeqs(t *testing.T, c jetstream.Consumer, n int) []uint64 {
+	t.Helper()
+	batch, err := c.Fetch(n, jetstream.FetchMaxWait(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seqs []uint64
+	for m := range batch.Messages() {
+		meta, _ := m.Metadata()
+		seqs = append(seqs, meta.Sequence.Stream)
+		m.Ack()
+	}
+	return seqs
+}
+
+// The filters of the consumers of a work queue must not come to overlap by
+// an update either, nor by one that removes the filter.
+func TestJSParity_WorkQueueFiltersAreCheckedOnUpdate(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	name := uniq("PWQ")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Subjects: []string{name + ".>"}, Retention: jetstream.WorkQueuePolicy})
+	consumer := func(durable string, filters ...string) jetstream.ConsumerConfig {
+		return jetstream.ConsumerConfig{Durable: durable, AckPolicy: jetstream.AckExplicitPolicy, FilterSubjects: filters}
+	}
+	for _, cfg := range []jetstream.ConsumerConfig{consumer("a", name+".a"), consumer("b", name+".b")} {
+		if _, err := s.CreateConsumer(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		what string
+		cfg  jetstream.ConsumerConfig
+		code int
+	}{
+		{"the filter of another consumer", consumer("b", name+".a"), 10100},
+		{"a wildcard over that of another consumer", consumer("b", name+".*"), 10100},
+		{"a second filter that overlaps", consumer("b", name+".b", name+".a"), 10100},
+		{"no filter any more", consumer("b"), 10099},
+	} {
+		_, err := s.UpdateConsumer(ctx, tc.cfg)
+		expectErrCode(t, tc.what, err, tc.code)
+	}
+	if _, err := s.UpdateConsumer(ctx, consumer("b", name+".b", name+".c")); err != nil {
+		t.Errorf("filters that do not overlap: %v", err)
+	}
+	if err := s.DeleteConsumer(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateConsumer(ctx, consumer("b")); err != nil {
+		t.Errorf("no filter, for the only consumer: %v", err)
+	}
+}
+
+// An interest stream does not keep a message for a consumer whose filter it
+// does not match, wherever the message comes from.
+func TestJSParity_InterestOutsideTheFilterOfAConsumer(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	origin := uniq("PIO")
+	createStream(t, js, ctx, jetstream.StreamConfig{Name: origin, Subjects: []string{origin}})
+	name := uniq("PIF")
+	s := createStream(t, js, ctx, jetstream.StreamConfig{
+		Name: name, Subjects: []string{name}, Retention: jetstream.InterestPolicy,
+		Sources: []*jetstream.StreamSource{{Name: origin}},
+	})
+	// The subject the stream lists, but not all that it takes
+	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishN(t, js, origin, 3)
+	waitFor(t, "the sourced messages", func() bool { return streamState(t, s).LastSeq == 3 })
+	publishN(t, js, name, 1)
+	waitFor(t, "only the message for the consumer to stay", func() bool {
+		st := streamState(t, s)
+		return st.Msgs == 1 && st.FirstSeq == 4
+	})
+	if got := fetchSeqs(t, c, 1); fmt.Sprint(got) != "[4]" {
+		t.Errorf("delivered %v, want [4]", got)
+	}
+	waitMsgs(t, s, 0, "after the ack")
+}
+
+// Messages that the server sends itself have no reply subject, and one space
+// between the sid and the size: some clients take another one for a reply.
+func TestJSParity_AnswersHaveNoExtraSpace(t *testing.T) {
+	requireTier(t, "js-parity")
+	inbox := uniq("_INBOX")
+	c := dialRaw(t, broker.Port)
+	c.line() // INFO
+	c.send([]byte("CONNECT {\"verbose\":false}\r\nSUB " + inbox + " 1\r\nPUB $JS.API.INFO " + inbox + " 0\r\n\r\n"))
+	line := c.line()
+	if f := strings.Fields(line); len(f) != 4 || strings.Join(f, " ") != line {
+		t.Fatalf("got %q", line)
+	}
+}
