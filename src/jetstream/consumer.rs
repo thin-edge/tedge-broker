@@ -183,6 +183,9 @@ pub(super) struct Consumer {
     last_delivery: Option<i64>,
     last_ack: Option<i64>,
     unsaved: bool,
+    /// What is on disk counts messages as delivered that the stream has lost, and
+    /// whose sequences it uses again
+    ahead: bool,
     /// The state to save once the store has synced up to a mark
     set_aside: Option<(u64, Vec<u8>)>,
     pub errors: ErrorLog,
@@ -230,6 +233,7 @@ impl Consumer {
             last_delivery: None,
             last_ack: None,
             unsaved: false,
+            ahead: false,
             set_aside: None,
             errors: ErrorLog::default(),
             flow: FlowControl::default(),
@@ -242,8 +246,9 @@ impl Consumer {
     ///
     /// The stream may have lost its last messages in a power cut. Their
     /// sequences are used again, for messages that this consumer has yet to
-    /// deliver, whatever it saved: then [`Self::is_unsaved`] says so, and it
-    /// has to be saved before the stream takes messages.
+    /// deliver, whatever it saved: then [`Self::is_ahead_on_disk`] says so, and
+    /// it has to be saved before the stream takes messages. Other changes can
+    /// wait, as each start finds them again.
     pub fn restore(
         saved: SavedConsumer,
         store: &mut StreamStore,
@@ -268,6 +273,8 @@ impl Consumer {
             state.pending.retain(|seq, _| *seq <= last);
             consumer.initial.retain(|seq| *seq <= last);
             consumer.unsaved = true;
+            // The file of an ephemeral consumer is removed instead
+            consumer.ahead = consumer.config.is_durable();
         }
         let (now, now_nanos) = (Instant::now(), now_nanos());
         // The clock may have been set back since
@@ -313,11 +320,18 @@ impl Consumer {
         self.config.is_durable() && self.unsaved
     }
 
+    /// Whether it has to be saved before the stream takes messages: after a
+    /// crash it would take them for those that it has delivered
+    pub fn is_ahead_on_disk(&self) -> bool {
+        self.ahead
+    }
+
     /// Writes the state now. The stream may have to be synced before.
     pub fn save(&mut self, dir: &Utf8Path) -> Result<(), ApiError> {
         let json = serde_json::to_vec(&self.saved()).map_err(ApiError::internal)?;
         self.write(dir, &json)?;
         self.unsaved = false;
+        self.ahead = false;
         self.set_aside = None;
         Ok(())
     }
@@ -366,6 +380,7 @@ impl Consumer {
                 self.set_aside = Some((mark, json));
                 return Err(e);
             }
+            self.ahead = false;
         }
         Ok(())
     }
