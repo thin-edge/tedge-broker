@@ -564,7 +564,7 @@ impl Stream {
                         } else if consumer.is_unsaved() {
                             consumer.save(&consumer_dir)?;
                         }
-                        consumer.track_releases(releases);
+                        consumer.track_releases(releases, saved.config.is_interest());
                         consumers.insert(consumer.name.clone(), consumer);
                     }
                     Err(e) => {
@@ -636,7 +636,7 @@ impl Stream {
         // New limits may have removed messages the consumers were to deliver.
         let releases = self.releases_messages();
         for consumer in self.consumers.values_mut() {
-            consumer.track_releases(releases);
+            consumer.track_releases(releases, self.config.is_interest());
         }
         self.after_purge()?;
         if !self.consumers.is_empty() {
@@ -671,7 +671,9 @@ impl Stream {
     /// Tells the consumers which messages the limits removed
     fn after_limits(&mut self) -> Result<(), ApiError> {
         let removed = self.store.take_removed();
+        let first_seq = self.store.state().first_seq;
         for consumer in self.consumers.values_mut() {
+            consumer.forget_given_up(first_seq);
             for (seq, subject) in &removed.messages {
                 consumer.on_removed(*seq, subject.as_deref());
             }
@@ -1164,7 +1166,7 @@ impl Stream {
                 return Err(ApiError::new(400, 10026, "maximum consumers limit reached"));
             }
             let mut consumer = Consumer::create(config, &mut self.store, &mut self.subjects)?;
-            consumer.track_releases(self.releases_messages());
+            consumer.track_releases(self.releases_messages(), self.config.is_interest());
             self.consumers.insert(name.clone(), consumer);
         }
         self.save_consumer(&name)?;

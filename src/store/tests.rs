@@ -505,7 +505,7 @@ fn one_old_message_does_not_keep_the_segments_after_it() {
     assert!(store.file_bytes() < 300_000, "{}", store.file_bytes());
     let files = t.segment_files().len();
     assert!(files <= 4, "{files}");
-    assert!(store.deleted.ranges() <= 4);
+    assert!(store.deleted.ranges().count() <= 4);
     assert_eq!(store.num_deleted(), last - 2);
     assert_eq!(store.count_from(1), 2);
     let state = store.state();

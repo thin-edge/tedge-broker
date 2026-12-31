@@ -21,6 +21,7 @@ use super::Router;
 use crate::protocol::Message;
 use crate::store::now_nanos;
 use crate::store::ConsumerState;
+use crate::store::SeqSet;
 use crate::store::StoredMessage;
 use crate::store::StreamStore;
 use bytes::Bytes;
@@ -34,6 +35,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::ops::Bound;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -59,7 +61,15 @@ pub(super) struct SavedConsumer {
     /// Of the messages waiting for an ack
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waits: BTreeMap<u64, SavedWait>,
+    /// See [`Consumer::given_up`], as ranges
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_up: Vec<(u64, u64)>,
 }
+
+/// How many ranges of messages it remembers to have given up. Beyond that it
+/// takes those between them for given up too: an interest stream may keep a few
+/// messages too many then, but removes none that nobody took
+const MAX_GIVEN_UP: usize = 1000;
 
 /// A message waiting for an ack: the milliseconds from `saved_at` until it is
 /// delivered again, and its consumer sequence
@@ -152,6 +162,15 @@ pub(super) struct Consumer {
     /// The deliveries by when they are due, so that finding the next one does
     /// not take looking at all of them
     due: BTreeSet<(Instant, u64)>,
+    /// Messages that were delivered `max_deliver` times without an ack. They are
+    /// not pending any more, but nobody took them either: an interest stream
+    /// keeps them, as nats-server does. Empty for other streams, which do not
+    /// ask for it.
+    given_up: SeqSet,
+    /// Whether the stream is one with interest retention
+    interest: bool,
+    /// Up to when [`Self::give_up`] has looked at `due`
+    given_up_to: Option<Instant>,
     next_seq: u64,
     /// Messages to deliver before `next_seq`, for `last_per_subject`
     initial: VecDeque<u64>,
@@ -199,6 +218,9 @@ impl Consumer {
             dseq: 0,
             deliveries: HashMap::new(),
             due: BTreeSet::new(),
+            given_up: SeqSet::default(),
+            interest: false,
+            given_up_to: None,
             next_seq: 1,
             initial: VecDeque::new(),
             undelivered: 0,
@@ -234,6 +256,10 @@ impl Consumer {
         consumer.initial = saved.initial;
         consumer.state = saved.state;
         let last = stream.last_seq;
+        for (first, end) in saved.given_up {
+            consumer.given_up.insert_range(first, end.min(last));
+        }
+        consumer.given_up.limit_ranges(MAX_GIVEN_UP);
         let state = &mut consumer.state;
         if consumer.next_seq > last + 1 || state.delivered > last || state.ack_floor > last {
             consumer.next_seq = consumer.next_seq.min(last + 1);
@@ -276,6 +302,7 @@ impl Consumer {
                 .iter()
                 .map(|(seq, d)| (*seq, SavedWait(wait(d), d.dseq)))
                 .collect(),
+            given_up: self.given_up.ranges().collect(),
         }
     }
 
@@ -315,6 +342,11 @@ impl Consumer {
     #[cfg(test)]
     pub fn pending_acks(&self) -> Vec<u64> {
         self.state.pending.keys().copied().collect()
+    }
+
+    #[cfg(test)]
+    pub fn given_up(&self) -> Vec<(u64, u64)> {
+        self.given_up.ranges().collect()
     }
 
     #[cfg(test)]
@@ -402,6 +434,8 @@ impl Consumer {
         let old = std::mem::replace(&mut self.config, config);
         self.unsaved = true;
         self.shift_ack_waits(&old);
+        // `max_deliver` may be lower now, for messages looked at already
+        self.given_up_to = None;
         if old.deliver_subject != self.config.deliver_subject {
             // Other subscribers, who answer for what they get only
             self.push_bound = false;
@@ -507,15 +541,21 @@ impl Consumer {
         self.wants(subject)
             && (seq >= self.next_seq
                 || self.state.pending.contains_key(&seq)
+                || self.given_up.contains(seq)
                 || self.initial.contains(&seq))
     }
 
-    /// Records the messages this consumer finishes with, or stops doing so
-    pub fn track_releases(&mut self, on: bool) {
+    /// Records the messages this consumer finishes with, or stops doing so, and
+    /// those it gave up if the stream has interest retention
+    pub fn track_releases(&mut self, on: bool, interest: bool) {
         match (on, &self.released) {
             (true, None) => self.released = Some(Vec::new()),
             (false, Some(_)) => self.released = None,
             _ => {}
+        }
+        self.interest = interest;
+        if !interest {
+            self.given_up = SeqSet::default();
         }
     }
 
@@ -561,6 +601,11 @@ impl Consumer {
     /// The stream removed a message; `subject` is needed only if the consumer
     /// has filters and has not come to the message yet
     pub fn on_removed(&mut self, seq: u64, subject: Option<&[u8]>) {
+        // Only at the ends, as a gap would take room instead of giving it back.
+        // Not worth saving: what is gone does not come back.
+        if self.given_up.run_start(seq) == Some(seq) || self.given_up.run_end(seq) == Some(seq) {
+            self.given_up.remove_range(seq, seq);
+        }
         if seq >= self.next_seq {
             if self.filters.is_empty() || subject.is_some_and(|s| self.wants(s)) {
                 self.undelivered = self.undelivered.saturating_sub(1);
@@ -591,8 +636,16 @@ impl Consumer {
             self.settle(*seq);
         }
         self.state.skip_to(first);
+        self.forget_given_up(first);
         if next_seq != self.next_seq || initial != self.initial.len() || !gone.is_empty() {
             self.unsaved = true;
+        }
+    }
+
+    /// The stream has no messages before this one any more
+    pub fn forget_given_up(&mut self, first_seq: u64) {
+        if !self.given_up.is_empty() {
+            self.given_up.remove_range(0, first_seq.saturating_sub(1));
         }
     }
 
@@ -893,6 +946,46 @@ impl Consumer {
         Ok(Next::Empty)
     }
 
+    /// Whether a message was delivered as often as `max_deliver` allows
+    fn is_exhausted(&self, seq: u64) -> bool {
+        let count = self.state.pending.get(&seq).copied().unwrap_or(0);
+        self.config.max_deliver > 0 && i64::from(count) >= self.config.max_deliver
+    }
+
+    /// Stops waiting for an ack of the messages whose last delivery got none
+    /// in time. Without this they would wait until the next one asks for
+    /// messages, as only [`Self::next_redelivery`] looks at them.
+    fn give_up(&mut self, now: Instant) {
+        if self.config.max_deliver <= 0 {
+            return;
+        }
+        // The others stay due until they are delivered: looking at them once
+        // is enough
+        let from = self.given_up_to.replace(now);
+        let since = from.map_or(Bound::Unbounded, |at| Bound::Included((at, 0)));
+        let over: Vec<u64> = self
+            .due
+            .range((since, Bound::Included((now, u64::MAX))))
+            .map(|(_, seq)| *seq)
+            .filter(|seq| self.is_exhausted(*seq))
+            .collect();
+        for seq in over {
+            self.give_up_on(seq);
+        }
+    }
+
+    /// Stops waiting for an ack of a message that is not delivered any more
+    fn give_up_on(&mut self, seq: u64) -> bool {
+        if !self.settle(seq) {
+            return false;
+        }
+        if self.interest {
+            self.given_up.insert(seq);
+            self.given_up.limit_ranges(MAX_GIVEN_UP);
+        }
+        true
+    }
+
     fn next_redelivery(
         &mut self,
         store: &mut StreamStore,
@@ -902,15 +995,14 @@ impl Consumer {
             if due > now {
                 break;
             }
-            let count = self.state.pending.get(&seq).copied().unwrap_or(0);
-            let max = self.config.max_deliver;
-            if max <= 0 || i64::from(count) < max {
-                if let Some(msg) = store.get(seq)? {
-                    return Ok(Some(msg));
-                }
-            }
-            // Out of delivery attempts, or no longer stored: stop tracking it.
-            if !self.settle(seq) {
+            let tracked = if self.is_exhausted(seq) {
+                self.give_up_on(seq)
+            } else if let Some(msg) = store.get(seq)? {
+                return Ok(Some(msg));
+            } else {
+                self.settle(seq)
+            };
+            if !tracked {
                 self.due.pop_first();
             }
         }
@@ -1043,10 +1135,10 @@ impl Consumer {
         if !self.config.acks() {
             return Ok(());
         }
-        let seqs: Vec<u64> = if self.config.ack_policy == "all" {
-            self.state.pending.range(..=seq).map(|(s, _)| *s).collect()
-        } else {
-            vec![seq]
+        let all = self.config.ack_policy == "all";
+        let seqs: Vec<u64> = match all {
+            true => self.state.pending.range(..=seq).map(|(s, _)| *s).collect(),
+            false => vec![seq],
         };
         for s in seqs {
             if self.settle(s) {
@@ -1054,8 +1146,23 @@ impl Consumer {
                 self.last_ack = Some(now_nanos());
             }
         }
-        // An ack that comes after the last delivery attempt was given up, or
-        // of a message delivered before a crash: the stream still has it.
+        // An ack that comes after the last delivery attempt was given up
+        let from = if all { 0 } else { seq };
+        let mut next = self.given_up.iter_from(from).next();
+        if next.is_some_and(|s| s <= seq) {
+            while let Some(s) = next.and_then(|s| store.next_seq_from(s)) {
+                if s > seq {
+                    break;
+                }
+                if self.given_up.contains(s) {
+                    self.release(s);
+                }
+                next = self.given_up.iter_from(s + 1).next();
+            }
+            self.given_up.remove_range(from, seq);
+            self.unsaved = true;
+        }
+        // Or of a message delivered before a crash: the stream still has it.
         let late = self.released.as_ref().is_some_and(|r| !r.contains(&seq))
             && seq < self.next_seq
             && self.initial.binary_search(&seq).is_err();
@@ -1120,6 +1227,10 @@ impl Consumer {
         if !self.waiting.is_empty() {
             self.last_active = now;
         }
+        // Late acks may have split ranges. Not joined at once, as the messages
+        // have to be removed first.
+        self.given_up.limit_ranges(MAX_GIVEN_UP);
+        self.give_up(now);
         self.pump(stream, store, router)
     }
 

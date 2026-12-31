@@ -785,6 +785,74 @@ func TestJSParity_ReservedStorage(t *testing.T) {
 	expect("the stream deleted", 0)
 }
 
+// An interest stream keeps a message whose last delivery got no ack: nobody
+// took it. That others are done with it, that the consumer changes or that it
+// asks for messages again makes no difference.
+func TestJSParity_InterestKeepsWhatNobodyAcknowledged(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	explicit := jetstream.ConsumerConfig{AckPolicy: jetstream.AckExplicitPolicy, AckWait: 300 * time.Millisecond, MaxDeliver: 1}
+	for what, then := range map[string]func(s jetstream.Stream, a jetstream.Consumer){
+		"another consumer": func(jetstream.Stream, jetstream.Consumer) {},
+		"an update": func(s jetstream.Stream, _ jetstream.Consumer) {
+			cfg := explicit
+			cfg.Durable, cfg.MaxDeliver = "a", 5
+			if _, err := s.UpdateConsumer(ctx, cfg); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"another pull": func(_ jetstream.Stream, a jetstream.Consumer) {
+			if m, err := a.Next(jetstream.FetchMaxWait(200 * time.Millisecond)); err == nil {
+				t.Errorf("delivered again: %s", m.Data())
+			}
+		},
+	} {
+		name := uniq("PIK")
+		s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Retention: jetstream.InterestPolicy})
+		consumer := func(durable string, cfg jetstream.ConsumerConfig) jetstream.Consumer {
+			cfg.Durable = durable
+			c, err := s.CreateConsumer(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+		a := consumer("a", explicit)
+		b := consumer("b", jetstream.ConsumerConfig{AckPolicy: jetstream.AckExplicitPolicy})
+		publishN(t, js, name, 2)
+		for i := 0; i < 2; i++ {
+			m, err := a.Next(jetstream.FetchMaxWait(5 * time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 {
+				if err := m.DoubleAck(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		waitFor(t, "the first message to be given up", func() bool {
+			info, err := a.Info(ctx)
+			return err == nil && info.NumAckPending == 0
+		})
+		then(s, a)
+		for i := 0; i < 2; i++ {
+			m, err := b.Next(jetstream.FetchMaxWait(5 * time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.DoubleAck(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The second one shows that what was consumed is gone
+		waitFor(t, what+": the second message to be removed", func() bool { return streamState(t, s).Msgs == 1 })
+		if first := streamState(t, s).FirstSeq; first != 1 {
+			t.Errorf("%s: message %d is left, want the first one", what, first)
+		}
+	}
+}
+
 // The filter of a source has to be a valid subject, when the stream is
 // created and when it is updated.
 func TestJSParity_SourceFiltersAreChecked(t *testing.T) {
@@ -836,6 +904,39 @@ func TestJSParity_SourceFiltersAreChecked(t *testing.T) {
 		tc.cfg.Name = uniq("SFT")
 		_, err := js.CreateStream(ctx, tc.cfg)
 		expectErrCode(t, what, err, tc.code)
+	}
+}
+
+// A message that was delivered max_deliver times is no longer waiting for
+// its ack once the last ack wait is over, whether or not someone pulls. It
+// stays in the stream, also in one that removes what was consumed.
+func TestJSParity_LastDeliveryIsNotAcknowledged(t *testing.T) {
+	requireTier(t, "js-parity")
+	js, ctx := newJS(t, connectNATS(t))
+	for _, retention := range []jetstream.RetentionPolicy{jetstream.LimitsPolicy, jetstream.InterestPolicy, jetstream.WorkQueuePolicy} {
+		name := uniq("PLD")
+		s := createStream(t, js, ctx, jetstream.StreamConfig{Name: name, Retention: retention})
+		c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "c", AckPolicy: jetstream.AckExplicitPolicy, AckWait: 300 * time.Millisecond, MaxDeliver: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publishN(t, js, name, 1)
+		for i := 1; i <= 2; i++ {
+			m, err := c.Next(jetstream.FetchMaxWait(5 * time.Second))
+			if err != nil {
+				t.Fatalf("%v: delivery %d: %v", retention, i, err)
+			}
+			if meta, _ := m.Metadata(); meta.NumDelivered != uint64(i) {
+				t.Fatalf("%v: delivery %d is numbered %d", retention, i, meta.NumDelivered)
+			}
+		}
+		waitFor(t, fmt.Sprintf("%v: the message no longer to wait for its ack", retention), func() bool {
+			info, err := c.Info(ctx)
+			return err == nil && info.NumAckPending == 0
+		})
+		if msgs := streamState(t, s).Msgs; msgs != 1 {
+			t.Errorf("%v: %d messages in the stream, want the one that was not acknowledged", retention, msgs)
+		}
 	}
 }
 
