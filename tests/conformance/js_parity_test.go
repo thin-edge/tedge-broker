@@ -831,6 +831,7 @@ func TestJSParity_SourceFiltersAreChecked(t *testing.T) {
 	}{
 		"transform of a source": {jetstream.StreamConfig{Sources: []*jetstream.StreamSource{{Name: origin, SubjectTransforms: []jetstream.SubjectTransformConfig{{Source: origin + " x", Destination: "x"}}}}}, 10145},
 		"transform of a mirror": {jetstream.StreamConfig{Mirror: &jetstream.StreamSource{Name: origin, SubjectTransforms: []jetstream.SubjectTransformConfig{{Source: origin + " x", Destination: "x"}}}}, 10151},
+		"filter of a mirror":    {jetstream.StreamConfig{Mirror: &jetstream.StreamSource{Name: origin, FilterSubject: origin + " x"}}, 10049},
 	} {
 		tc.cfg.Name = uniq("SFT")
 		_, err := js.CreateStream(ctx, tc.cfg)

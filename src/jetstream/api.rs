@@ -595,27 +595,32 @@ impl SourceConfig {
         self.mappings().map(|_| ())
     }
 
-    /// Refuses filters that no subject can match. As nats-server, which leaves
-    /// the plain filter of a mirror alone.
+    /// Refuses filters that no subject can match, with the errors of nats-server
     fn validate_filters(&self, mirror: bool) -> Result<(), ApiError> {
-        let (code, what) = match mirror {
-            true => (10151, "mirror"),
-            false => (10145, "source"),
+        let valid = |filter: &str| {
+            filter.is_empty() || crate::protocol::is_valid_subscribe_subject(filter.as_bytes())
         };
-        let plain = self.filter_subject.iter().filter(|_| !mirror);
-        let transformed = self.subject_transforms.iter().map(|t| &t.src);
-        for filter in plain.chain(transformed) {
-            let valid = crate::protocol::is_valid_subscribe_subject(filter.as_bytes());
-            if !filter.is_empty() && !valid {
-                return Err(ApiError::new(
-                    400,
-                    code,
-                    format!("{what} transform source: invalid subject {filter}"),
-                ));
-            }
+        if let Some(filter) = self.filter_subject.as_deref().filter(|f| !valid(f)) {
+            return Err(match mirror {
+                true => ApiError::new(
+                    500,
+                    10049,
+                    format!("subject filter '{filter}' for the mirror invalid subject"),
+                ),
+                false => invalid_source_filter("source", 10145, filter),
+            });
         }
-        Ok(())
+        match self.subject_transforms.iter().find(|t| !valid(&t.src)) {
+            Some(t) if mirror => Err(invalid_source_filter("mirror", 10151, &t.src)),
+            Some(t) => Err(invalid_source_filter("source", 10145, &t.src)),
+            None => Ok(()),
+        }
     }
+}
+
+fn invalid_source_filter(what: &str, code: u32, filter: &str) -> ApiError {
+    let description = format!("{what} transform source: invalid subject {filter}");
+    ApiError::new(400, code, description)
 }
 
 /// A JSON value that turns a setting on: anything but null, false, zero or empty
