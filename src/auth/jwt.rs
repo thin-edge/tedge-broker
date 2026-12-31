@@ -391,8 +391,13 @@ impl Operator {
                     .with_context(|| format!("Invalid operator signing key {key}"))?;
                 keys.push((key, strict));
             }
-            if !claims.nats.system_account.is_empty() {
-                system_account = Some(claims.nats.system_account.clone());
+            let system = &claims.nats.system_account;
+            if !system.is_empty() {
+                anyhow::ensure!(
+                    system_account.as_ref().is_none_or(|other| other == system),
+                    "The operator JWTs name different system accounts"
+                );
+                system_account = Some(system.clone());
             }
         }
         anyhow::ensure!(

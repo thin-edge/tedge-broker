@@ -5,8 +5,10 @@ package conformance
 // clients connect with user JWTs signed by an account, as `nsc` sets it up.
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -304,6 +306,91 @@ func TestJWT_StrictSigningKeyUsage(t *testing.T) {
 	roundTrip(t, mustNATS(t, b, user(signer)), uniq("strict"))
 	if _, err := tryNATS(b, user(akp)); err == nil {
 		t.Fatal("user signed by the key of the account accepted")
+	}
+}
+
+// Accounts of every operator are trusted, by the rules of the operator that
+// signed them. The operators have to agree on the system account.
+func TestJWT_SeveralOperators(t *testing.T) {
+	requireTier(t, "jwt")
+	first := newOperator(t)
+	secondKP, _ := nkeys.CreateOperator()
+	secondPub, _ := secondKP.PublicKey()
+	signer, _ := nkeys.CreateOperator()
+	signerPub, _ := signer.PublicKey()
+	second := func(system string) string {
+		oc := jwt.NewOperatorClaims(secondPub)
+		oc.SystemAccount = system
+		oc.SigningKeys.Add(signerPub)
+		oc.StrictSigningKeyUsage = true
+		encoded, err := oc.Encode(secondKP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	_, other := newAccount(t)
+	first.addAccount(t, other)
+	config := func(secondOperator, extra string) string {
+		one := fmt.Sprintf("operator: %q\nsystem_account: %s\n", first.jwt, first.sysPub)
+		several := fmt.Sprintf("operator: [%q, %q]\n%s", first.jwt, secondOperator, extra)
+		return strings.Replace(first.config(), one, several, 1)
+	}
+
+	firstKP, ac := newAccount(t)
+	first.addAccount(t, ac)
+	secondAccountKP, ac := newAccount(t)
+	accountSigner, _ := nkeys.CreateAccount()
+	accountSignerPub, _ := accountSigner.PublicKey()
+	ac.SigningKeys.Add(accountSignerPub)
+	encoded, err := ac.Encode(signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.accounts[ac.Subject] = encoded
+	configured := "system_account: " + first.sysPub + "\n"
+	for _, conf := range []string{
+		config(second(first.sysPub), ""), config(second(""), ""), config(second(first.sysPub), configured),
+	} {
+		b := startBroker(t, conf, "")
+		roundTrip(t, mustNATS(t, b, newUser(t, firstKP, nil)), uniq("first"))
+		scoped := func(uc *jwt.UserClaims) { uc.IssuerAccount = ac.Subject }
+		roundTrip(t, mustNATS(t, b, newUser(t, accountSigner, scoped)), uniq("second"))
+		// The second operator is strict, the first is not
+		if _, err := tryNATS(b, newUser(t, secondAccountKP, nil)); err == nil {
+			t.Error("user signed by the key of an account of the strict operator accepted")
+		}
+	}
+
+	for what, conf := range map[string]string{
+		"operators with different system accounts":               config(second(other.Subject), ""),
+		"the same with one of them configured":                   config(second(other.Subject), configured),
+		"a configured system account that is not the operators'": config(second(first.sysPub), "system_account: "+other.Subject+"\n"),
+	} {
+		expectRefusedConfig(t, what, conf)
+	}
+}
+
+// expectRefusedConfig checks that a broker of the kind under test ends with
+// an error about the system account instead of starting with these settings.
+func expectRefusedConfig(t *testing.T, what, extra string) {
+	t.Helper()
+	b, err := NewBroker(broker.Kind, broker.Bin, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Extra = extra
+	args, err := b.args()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, b.Bin, args...).CombinedOutput()
+	if ctx.Err() != nil || err == nil {
+		t.Errorf("started with %s:\n%s", what, out)
+	} else if !strings.Contains(string(out), "system") {
+		t.Errorf("refused %s for another reason:\n%s", what, out)
 	}
 }
 

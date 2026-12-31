@@ -116,10 +116,16 @@ impl Accounts {
             Some(operator) => {
                 let (operator, accounts) =
                     Operator::load(operator).context("Invalid operator configuration")?;
-                let system = config
-                    .system_account
-                    .clone()
-                    .or_else(|| operator.system_account.clone());
+                let system = match (&config.system_account, &operator.system_account) {
+                    (Some(configured), Some(theirs)) => {
+                        anyhow::ensure!(
+                            configured == theirs,
+                            "system_account {configured} is not that of the operator JWT, {theirs}"
+                        );
+                        Some(configured.clone())
+                    }
+                    (configured, theirs) => configured.as_ref().or(theirs.as_ref()).cloned(),
+                };
                 (Some(operator), accounts, system)
             }
             None => (None, config.accounts.clone(), config.system_account.clone()),
