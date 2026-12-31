@@ -747,6 +747,59 @@ func TestJSParity_OverlapAndExpectedSequence(t *testing.T) {
 	}
 }
 
+// The filter of a source has to be a valid subject, when the stream is
+// created and when it is updated.
+func TestJSParity_SourceFiltersAreChecked(t *testing.T) {
+	requireTier(t, "js-parity")
+	nc := connectNATS(t)
+	js, ctx := newJS(t, nc)
+	origin := uniq("SFO")
+	createStream(t, js, ctx, jetstream.StreamConfig{Name: origin, Subjects: []string{origin + ".>"}})
+	name := uniq("SF")
+	request := func(op, filter string) string {
+		t.Helper()
+		// By hand: nats.go would refuse some of them itself
+		body := fmt.Sprintf(`{"name":%q,"retention":"limits","storage":"file","num_replicas":1,"max_consumers":-1,"max_msgs":-1,"max_bytes":-1,"max_msgs_per_subject":-1,"sources":[{"name":%q,"filter_subject":%q}]}`, name, origin, filter)
+		reply, err := nc.Request("$JS.API.STREAM."+op+"."+name, []byte(body), 2*time.Second)
+		if err != nil {
+			t.Fatalf("%s with filter %q: %v", op, filter, err)
+		}
+		return string(reply.Data)
+	}
+	invalid := []string{origin + "..x", origin + " x", origin + ".>.x", "." + origin, origin + "."}
+	for _, filter := range invalid {
+		if reply := request("CREATE", filter); !strings.Contains(reply, `"err_code":10145`) {
+			t.Errorf("create with filter %q: %s", filter, reply)
+		}
+	}
+	if reply := request("CREATE", origin+".a"); strings.Contains(reply, `"error"`) {
+		t.Fatalf("create with a valid filter: %s", reply)
+	}
+	for _, filter := range invalid {
+		if reply := request("UPDATE", filter); !strings.Contains(reply, `"err_code":10145`) {
+			t.Errorf("update to filter %q: %s", filter, reply)
+		}
+	}
+	s, err := js.Stream(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.CachedInfo().Config.Sources[0].FilterSubject; got != origin+".a" {
+		t.Errorf("filter after refused updates: %q", got)
+	}
+	for what, tc := range map[string]struct {
+		cfg  jetstream.StreamConfig
+		code int
+	}{
+		"transform of a source": {jetstream.StreamConfig{Sources: []*jetstream.StreamSource{{Name: origin, SubjectTransforms: []jetstream.SubjectTransformConfig{{Source: origin + " x", Destination: "x"}}}}}, 10145},
+		"transform of a mirror": {jetstream.StreamConfig{Mirror: &jetstream.StreamSource{Name: origin, SubjectTransforms: []jetstream.SubjectTransformConfig{{Source: origin + " x", Destination: "x"}}}}, 10151},
+	} {
+		tc.cfg.Name = uniq("SFT")
+		_, err := js.CreateStream(ctx, tc.cfg)
+		expectErrCode(t, what, err, tc.code)
+	}
+}
+
 // Under ack_policy all, only an ack acknowledges the messages before: one
 // that is removed from the stream does not.
 func TestJSParity_RemovedMessagesAcknowledgeNoOthers(t *testing.T) {

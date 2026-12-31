@@ -406,7 +406,7 @@ impl StreamConfig {
             }
         }
         for source in self.mirror.iter().chain(&self.sources) {
-            source.validate()?;
+            source.validate(self.mirror.is_some())?;
             if source.name == self.name {
                 return Err(ApiError::detected_cycle());
             }
@@ -564,7 +564,7 @@ impl StreamConfig {
 }
 
 impl SourceConfig {
-    fn validate(&self) -> Result<(), ApiError> {
+    fn validate(&self, mirror: bool) -> Result<(), ApiError> {
         if self.extra.get("external").is_some_and(is_set) {
             return Err(ApiError::new(
                 400,
@@ -591,7 +591,30 @@ impl SourceConfig {
                 )));
             }
         }
+        self.validate_filters(mirror)?;
         self.mappings().map(|_| ())
+    }
+
+    /// Refuses filters that no subject can match. As nats-server, which leaves
+    /// the plain filter of a mirror alone.
+    fn validate_filters(&self, mirror: bool) -> Result<(), ApiError> {
+        let (code, what) = match mirror {
+            true => (10151, "mirror"),
+            false => (10145, "source"),
+        };
+        let plain = self.filter_subject.iter().filter(|_| !mirror);
+        let transformed = self.subject_transforms.iter().map(|t| &t.src);
+        for filter in plain.chain(transformed) {
+            let valid = crate::protocol::is_valid_subscribe_subject(filter.as_bytes());
+            if !filter.is_empty() && !valid {
+                return Err(ApiError::new(
+                    400,
+                    code,
+                    format!("{what} transform source: invalid subject {filter}"),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
