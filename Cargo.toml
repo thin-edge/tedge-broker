@@ -24,7 +24,7 @@ default-run = "tedge-broker"
 default = ["cli"]
 # The tedge-broker program. A program that embeds the broker needs only the library:
 # default-features = false
-cli = ["dep:cap", "dep:clap", "dep:tracing-subscriber"]
+cli = ["dep:cap", "dep:clap", "dep:tracing-subscriber", "tokio/signal"]
 # Entry points for the fuzz targets in fuzz/; never enabled otherwise
 fuzzing = ["tokio/test-util"]
 
@@ -64,7 +64,6 @@ tokio = { version = "1.44", default-features = false, features = [
     "macros",
     "net",
     "rt-multi-thread",
-    "signal",
     "sync",
     "time",
 ] }
@@ -101,6 +100,8 @@ tokio-tungstenite = "0.28"
 
 [lints.clippy]
 get_first = "allow"
+# Its suggestions join conditions that are easier to read one by one
+nonminimal_bool = "allow"
 uninlined_format_args = "allow"
 
 [lints.rust]

@@ -1,0 +1,36 @@
+name: alignment
+
+# Compares the Rust version, the dependencies and the targets with those of thin-edge.io,
+# which embeds the broker. Every day, as thin-edge.io changes too; on a change of the
+# broker only if it touches them.
+
+on:
+  schedule:
+    - cron: "47 4 * * *"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/**"
+      - ".github/workflows/alignment.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/**"
+      - ".github/workflows/alignment.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  thin-edge:
+    name: Fits into thin-edge.io
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/check-alignment.py

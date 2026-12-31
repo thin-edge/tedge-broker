@@ -1,0 +1,9 @@
+# Where the broker differs from thin-edge.io, and why: read by check-alignment.py.
+# A crate belongs here only if nothing thin-edge.io has already does the same.
+
+[crates]
+bcrypt = "Users with bcrypt hashes, in configuration files of nats-server"
+blowfish = "Of bcrypt"
+cipher = "Of bcrypt"
+inout = "Of bcrypt"
+memoffset = "Of nix, for its feature net: the addresses of a network interface"

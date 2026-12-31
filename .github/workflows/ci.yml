@@ -1,7 +1,7 @@
 name: ci
 
-# The quick checks of every change: formatting, lints, unit tests on the platforms the
-# broker supports, dependencies and the size of the program.
+# The quick checks of every change: formatting, lints, dependencies, and unit tests on the
+# platforms the broker supports, as a program and embedded.
 #
 # Needs no secrets, so it runs the same on forks.
 
@@ -30,12 +30,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: rustfmt
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - run: rustup toolchain install nightly --profile minimal --component rustfmt
+      - run: rustup toolchain install # of rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -46,6 +42,7 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --locked --no-deps --no-default-features
+      - run: scripts/check-embeddable.sh
 
   test:
     name: Unit tests (${{ matrix.os }})
@@ -57,7 +54,7 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install # of rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -80,18 +77,16 @@ jobs:
           sleep 3
           ./smoke.exe -mqtt 127.0.0.1:21883 || { cat smoke.log; exit 1; }
 
-  msrv:
-    name: Oldest supported Rust
+  newest:
+    name: Newest Rust
+    # Shows early what the next Rust version of thin-edge.io will complain about
     runs-on: ubuntu-24.04
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
-      - id: msrv
-        run: echo "version=$(grep -m 1 '^rust-version' Cargo.toml | cut -d '"' -f 2)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.msrv.outputs.version }}
+      - run: rustup toolchain install stable --profile minimal --component clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked
+      - run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
 
   dependencies:
     name: Licenses and advisories
@@ -99,23 +94,3 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
-
-  size:
-    name: Size of the program
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-x86_64-unknown-linux-musl
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.15.2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-zigbuild
-      - run: scripts/build-release.sh x86_64-unknown-linux-musl
-      - run: scripts/check-size.sh target/x86_64-unknown-linux-musl/release/tedge-broker

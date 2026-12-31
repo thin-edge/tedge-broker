@@ -24,6 +24,12 @@ lint:
     cargo clippy --locked --all-targets --no-default-features -- -D warnings
     cd tests/bench && go vet ./...
     cd tests/conformance && go vet ./...
+    scripts/check-embeddable.sh
+
+# Compiles everything for Windows, where CI runs the tests (needs cargo-zigbuild and zig)
+windows:
+    rustup target add x86_64-pc-windows-gnu
+    CARGO_PROFILE_DEV_DEBUG=0 cargo zigbuild --locked --target x86_64-pc-windows-gnu --all-targets
 
 # Unit and integration tests, such as `just test journal`
 test *FILTER:
@@ -39,7 +45,11 @@ conformance:
 reference KIND BINARY:
     tests/conformance/run.sh {{ KIND }} {{ BINARY }}
 
-# Release builds: `just release aarch64-unknown-linux-musl`
+# Rust version, dependencies and targets against those of thin-edge.io (needs the network)
+alignment *ARGS:
+    scripts/check-alignment.py {{ ARGS }}
+
+# Release builds: `just release aarch64-unknown-linux-musl`; `--list` shows the targets
 release +TARGETS:
     scripts/build-release.sh {{ TARGETS }}
 

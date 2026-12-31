@@ -306,3 +306,35 @@ async fn an_invalid_topic_is_an_error_and_leaves_nothing_subscribed() {
     assert!(!client.has_subscribers("a/b"));
     broker.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn brokers_run_side_by_side_and_can_be_started_again() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (nats, mqtt) = (free_port(), free_port());
+    let first = tedge_broker::start(config(one.path(), nats, mqtt))
+        .await
+        .unwrap();
+    let second = tedge_broker::start(config(two.path(), free_port(), free_port()))
+        .await
+        .unwrap();
+
+    let mut received = second
+        .local_client()
+        .unwrap()
+        .subscribe(&["a/b"], 4)
+        .unwrap();
+    let publisher = first.local_client().unwrap();
+    publisher.publish("a/b", "of the first", 1, true).unwrap();
+    first.stop().await.unwrap();
+    assert!(received.try_recv().is_none());
+    assert_eq!(second.local_client().unwrap().retained("a/b"), None);
+
+    // On the same ports, with what the first one stored
+    let again = tedge_broker::start(config(one.path(), nats, mqtt))
+        .await
+        .unwrap();
+    let retained = again.local_client().unwrap().retained("a/b");
+    assert_eq!(retained.as_deref(), Some(&b"of the first"[..]));
+    again.stop().await.unwrap();
+    second.stop().await.unwrap();
+}

@@ -1,0 +1,79 @@
+name: targets
+
+# Builds every target the broker is released for, as it is released, and runs it: those of
+# thin-edge.io, for musl and for glibc. The systems are the oldest that the program
+# supports; other architectures than x86_64 are emulated.
+#
+# Needs no secrets, so it runs the same on forks.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # glibc 2.17 is that of CentOS 7, 2.27 that of Ubuntu 18.04
+          - { arch: x86_64, platform: linux/amd64, musl: x86_64-unknown-linux-musl, gnu: x86_64-unknown-linux-gnu, system: "centos:7" }
+          - { arch: aarch64, platform: linux/arm64, musl: aarch64-unknown-linux-musl, gnu: aarch64-unknown-linux-gnu, system: "centos:7" }
+          - { arch: armv7, platform: linux/arm/v7, musl: armv7-unknown-linux-musleabihf, gnu: armv7-unknown-linux-gnueabihf, system: "debian:buster" }
+          - { arch: arm hard float, platform: linux/arm/v7, musl: arm-unknown-linux-musleabihf, gnu: arm-unknown-linux-gnueabihf, system: "debian:buster" }
+          - { arch: arm soft float, platform: linux/arm/v5, musl: arm-unknown-linux-musleabi, gnu: arm-unknown-linux-gnueabi, system: "debian:buster" }
+          - { arch: i686, platform: linux/386, musl: i686-unknown-linux-musl, gnu: i686-unknown-linux-gnu, system: "debian:buster" }
+          - { arch: riscv64, platform: linux/riscv64, musl: riscv64gc-unknown-linux-musl, gnu: riscv64gc-unknown-linux-gnu, system: "ubuntu:20.04" }
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install # of rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.arch }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - run: scripts/build-release.sh ${{ matrix.musl }} ${{ matrix.gnu }}
+      - name: Size
+        if: matrix.arch == 'x86_64'
+        run: scripts/check-size.sh target/${{ matrix.musl }}/release/tedge-broker
+      - uses: docker/setup-qemu-action@v4
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tests/bench/go.mod
+          cache-dependency-path: tests/bench/go.sum
+      - run: go build -C tests/bench -o "$RUNNER_TEMP/smoke" ./cmd/smoke
+      - name: Run with musl
+        run: scripts/run-in-container.sh ${{ matrix.platform }} ${{ matrix.system }} target/${{ matrix.musl }}/release/tedge-broker "$RUNNER_TEMP/smoke"
+      - name: Run with glibc
+        run: scripts/run-in-container.sh ${{ matrix.platform }} ${{ matrix.system }} target/${{ matrix.gnu }}/release/tedge-broker "$RUNNER_TEMP/smoke"
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install # of rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-macos
+      - run: scripts/build-release.sh aarch64-apple-darwin x86_64-apple-darwin

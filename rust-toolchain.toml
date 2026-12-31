@@ -1,0 +1,6 @@
+# The Rust version of thin-edge.io, for development, tests and releases alike. It is
+# also in Cargo.toml (rust-version), and scripts/check-alignment.py compares them.
+[toolchain]
+channel = "1.92"
+profile = "minimal"
+components = ["clippy"]

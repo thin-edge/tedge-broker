@@ -74,9 +74,7 @@ jobs:
         target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl, armv7-unknown-linux-musleabihf]
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - run: rustup toolchain install # of rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-${{ matrix.target }}

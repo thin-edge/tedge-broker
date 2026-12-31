@@ -81,7 +81,12 @@ let client = broker.local_client();
 broker.stop().await?;
 ```
 
-It depends on nothing of thin-edge.io, and runs on Linux, macOS and Windows.
+It depends on nothing of thin-edge.io, and leaves the program in charge: it handles no
+signals, sets no logger, and never ends the process. It runs on Linux, macOS and Windows.
+
+To fit into thin-edge.io, it has the same Rust version, dependencies and targets, which
+`just alignment` checks. Linux programs are built for musl (static) and for glibc 2.17 and
+later.
 
 ## Working on it
 
