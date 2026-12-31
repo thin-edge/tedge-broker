@@ -98,7 +98,7 @@ until it lands, treat it as not supported.
 | Replay policy `instant` | supported | `original` (replay at the original pace) is refused with error 10012 |
 | `backoff`, negative acks with a delay | supported | tier `js-parity` |
 | Filter subjects (one or several), `headers_only`, idle heartbeats | supported | |
-| Pull request limits: `max_waiting`, `max_batch`, `max_expires`, `max_bytes` | supported | 409 and 408 statuses as nats-server sends them; tier `js-advanced` |
+| Pull request limits: `max_waiting`, `max_batch`, `max_expires`, `max_bytes` | supported | 409 and 408 statuses as nats-server sends them, except that `409 Batch Completed`, for a request with `max_bytes` left, is not sent; tier `js-advanced` |
 | Flow control for push consumers | supported | asks for an answer after about 1 MiB, stops at 2 MiB until answered |
 | Pausing consumers (`pause_until`, `CONSUMER.PAUSE`) | supported | |
 | `rate_limit_bps`, priority groups, ack policy `flow_control` | not supported | refused with error 10012 |
