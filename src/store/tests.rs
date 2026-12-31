@@ -1516,3 +1516,25 @@ fn live(store: &mut StreamStore) -> Vec<u64> {
     }
     seqs
 }
+
+#[test]
+fn limits_can_be_changed_right_after_a_start() {
+    let t = TestStore::new();
+    let limit = |max| StoreConfig {
+        max_msgs: Some(max),
+        ..small_segments()
+    };
+    let mut store = t.open(limit(20));
+    for i in 1..=20 {
+        append(&mut store, "s", &i.to_string());
+    }
+    drop(store);
+    // The limits remove some at the start, before anything is written
+    let mut store = t.open(limit(18));
+    store.reconfigure(limit(20)).unwrap();
+    let mark = store.sync_mark();
+    store.sync().unwrap();
+    assert!(store.is_synced(mark));
+    std::mem::forget(store); // A crash
+    assert_eq!(t.open(limit(20)).state().first_seq, 3);
+}

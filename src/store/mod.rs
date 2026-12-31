@@ -1105,9 +1105,11 @@ impl StreamStore {
         if limited.len() > MAX_LIMITED || self.segments.is_empty() {
             return self.write_head(self.first_seq);
         }
+        self.open_writer()?;
         for seq in limited {
             self.write_delete(seq);
         }
+        self.dirty = true;
         self.limited.clear();
         Ok(())
     }
