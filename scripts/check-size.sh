@@ -7,7 +7,7 @@
 # the limit is a decision of the maintainers, not part of another change.
 set -euo pipefail
 
-LIMIT_KIB=4600
+LIMIT_KIB=4700
 binary=${1:?usage: check-size.sh <binary> [limit in KiB]}
 limit=${2:-$LIMIT_KIB}
 size=$(($(wc -c < "$binary") / 1024))

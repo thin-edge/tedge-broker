@@ -36,7 +36,7 @@ jobs:
           - { arch: aarch64, platform: linux/arm64, musl: aarch64-unknown-linux-musl, gnu: aarch64-unknown-linux-gnu, system: "centos:7" }
           - { arch: armv7, platform: linux/arm/v7, musl: armv7-unknown-linux-musleabihf, gnu: armv7-unknown-linux-gnueabihf, system: "debian:buster" }
           - { arch: arm hard float, platform: linux/arm/v7, musl: arm-unknown-linux-musleabihf, gnu: arm-unknown-linux-gnueabihf, system: "debian:buster" }
-          - { arch: arm soft float, platform: linux/arm/v5, musl: arm-unknown-linux-musleabi, gnu: arm-unknown-linux-gnueabi, system: "debian:buster" }
+          - { arch: arm soft float, platform: linux/arm/v5, musl: arm-unknown-linux-musleabi, gnu: arm-unknown-linux-gnueabi, system: "arm32v5/debian:buster" }
           - { arch: i686, platform: linux/386, musl: i686-unknown-linux-musl, gnu: i686-unknown-linux-gnu, system: "debian:buster" }
           - { arch: riscv64, platform: linux/riscv64, musl: riscv64gc-unknown-linux-musl, gnu: riscv64gc-unknown-linux-gnu, system: "ubuntu:20.04" }
     steps:
