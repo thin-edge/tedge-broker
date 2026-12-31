@@ -27,7 +27,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TEXT = re.compile(r"(^|[-_.])((un)?licen[sc]es?|copying|copyright|notice|third.?party)(?![a-z])", re.I)
+TEXT = re.compile(r"(^|[-_.])((un)?licen[sc]es?|copying|copyright|notices?|third.?party)(?![a-z])", re.I)
 # Sources with comments, and what a line of a comment starts with. Assembler is made from .pl
 SOURCES = {".rs", ".c", ".h", ".inl", ".S", ".asm", ".pl"}
 COMMENT = re.compile(r"\s*(//[/!]?|/\*+|\*+/?|[@;]|#(?!\w))")
@@ -137,7 +137,7 @@ def source_notices(directory):
     """The comments with a copyright: ring and others have licenses only there"""
     for path in sorted(directory.rglob("*")):
         folders = path.relative_to(directory).parts[:-1]
-        if path.suffix not in SOURCES or any(UNUSED.search(folder) or folder == "vendor" for folder in folders):
+        if path.suffix not in SOURCES or folders[:1] == ("vendor",) or any(map(UNUSED.search, folders)):
             continue
         comment, open_comment = [], False
         for line in [*read(path).splitlines(), ""]:
