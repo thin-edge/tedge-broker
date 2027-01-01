@@ -127,10 +127,11 @@ directories of the file. SIGTERM, SIGINT and SIGQUIT stop the broker and save it
 
 ## Embedding it
 
-The broker is a library as well, which is how thin-edge.io uses it:
+The broker is a library as well, which is how thin-edge.io is to use it. It is not on crates.io
+yet:
 
 ```toml
-tedge_broker = { version = "0.1", default-features = false }
+tedge_broker = { git = "https://github.com/thin-edge/tedge-broker", tag = "v0.1.0", default-features = false }
 ```
 
 ```rust

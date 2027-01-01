@@ -206,8 +206,8 @@ client that sends more QoS 2 messages at once than its Receive Maximum.
   MQTT topic mapping, and the store and MQTT state files) has a cargo-fuzz
   target in `fuzz`. The `fuzz` workflow
   runs each one nightly and keeps the crashing input as an artifact.
-- **System tests.** thin-edge.io runs its own system tests with this broker in place
-  of mosquitto.
+- **System tests.** Those of thin-edge.io were run with this broker in place of
+  mosquitto, but not with each version: the pull request of a release says with which.
 
 When a "partial", "in progress" or "not supported" entry changes, add its tests
 to the suite (a new tier file) and update this table in the same change.
