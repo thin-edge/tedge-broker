@@ -18,7 +18,7 @@
 /tests/removed.toml         @reubenmiller
 /tests/bench/*.sh           @reubenmiller
 
-# What is published
+# What is published. The request for a release covers the changes that it needs
 /CHANGELOG.md               @reubenmiller
 /NOTICE                     @reubenmiller
 /LICENSE.txt                @reubenmiller

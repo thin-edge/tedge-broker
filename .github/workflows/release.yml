@@ -3,8 +3,8 @@ name: release
 # Makes a draft of a GitHub release: the archives of all targets, built and run by
 # targets.yml, with the text for the version in Cargo.toml from CHANGELOG.md.
 #
-# Nothing is released, and there is no tag, until a maintainer looks at the draft and
-# publishes it on the page of the releases. Without `draft`, this is a dry run: the files
+# Nothing is released, and there is no tag, until the draft was looked at and is published:
+# see the skill `release`. Without `draft`, this is a dry run: the files
 # are the artifact tedge-broker-release of the run, and the text is in its summary. Changes
 # of the workflows and scripts that make a release get a dry run in their pull request.
 
@@ -125,4 +125,4 @@ jobs:
           fi
           url=$(gh release create "v$VERSION" dist/* --draft --prerelease="$PRERELEASE" \
             --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md)
-          echo "A maintainer can publish the draft now: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "Look at the draft, then publish it: $url" >> "$GITHUB_STEP_SUMMARY"
